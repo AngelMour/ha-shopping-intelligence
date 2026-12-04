@@ -3,7 +3,7 @@ import voluptuous as vol
 from homeassistant.const import Platform
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
-from .const import DOMAIN
+from .const import DOMAIN, RETAILERS
 from .coordinator import ShoppingCoordinator
 
 PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
@@ -25,10 +25,29 @@ async def async_setup_entry(hass, entry):
     from homeassistant.helpers.service import async_register_admin_service
     async_register_admin_service(hass, DOMAIN, "import_receipt", import_receipt,
                                  schema=vol.Schema({vol.Required("receipt"): dict}))
+    async def delete_receipt(call):
+        if not call.data["confirm"]:
+            raise HomeAssistantError("Explicit confirmation is required")
+        removed = await hass.async_add_executor_job(
+            coordinator.store.delete_receipt, call.data["retailer"], call.data["receipt_id"]
+        )
+        if not removed:
+            raise HomeAssistantError("Receipt not found")
+        await coordinator.async_request_refresh()
+
+    async_register_admin_service(
+        hass, DOMAIN, "delete_receipt", delete_receipt,
+        schema=vol.Schema({
+            vol.Required("retailer"): vol.In(RETAILERS),
+            vol.Required("receipt_id"): vol.All(str, vol.Length(min=1)),
+            vol.Required("confirm"): bool,
+        }),
+    )
     return True
 
 async def async_unload_entry(hass, entry):
     if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         hass.services.async_remove(DOMAIN, "import_receipt")
+        hass.services.async_remove(DOMAIN, "delete_receipt")
         return True
     return False

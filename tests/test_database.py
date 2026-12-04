@@ -32,3 +32,23 @@ class PurchaseTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.store.import_receipt(self.receipt)
     def test_month(self):
         self.assertEqual(self.store.summary("2026-11")["monthly_cents"]["walmart"], 0)
+    def test_delete_exact_receipt(self):
+        self.store.import_receipt(self.receipt)
+        self.store.import_receipt(dict(self.receipt, retailer="costco"))
+        self.assertTrue(self.store.delete_receipt("walmart", "synthetic-1"))
+        self.assertFalse(self.store.delete_receipt("walmart", "synthetic-1"))
+        s = self.store.summary("2026-12")
+        self.assertEqual(s["receipt_count"], 1)
+        self.assertEqual(s["monthly_cents"]["walmart"], 0)
+        self.assertEqual(s["monthly_cents"]["costco"], 349)
+        self.assertEqual(s["products_tracked"], 1)
+    def test_delete_last_receipt(self):
+        self.store.import_receipt(self.receipt)
+        self.store.delete_receipt("walmart", "synthetic-1")
+        s = self.store.summary("2026-12")
+        self.assertEqual(s["products_tracked"], 0)
+        self.assertIsNone(s["last_purchase"])
+    def test_persistence(self):
+        self.store.import_receipt(self.receipt)
+        reopened = module.PurchaseStore(self.store.path)
+        self.assertEqual(reopened.summary("2026-12")["receipt_count"], 1)

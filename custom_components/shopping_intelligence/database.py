@@ -54,6 +54,15 @@ class PurchaseStore:
             conn.execute("DELETE FROM items WHERE retailer=? AND receipt_id=?", (retailer, receipt_id))
             conn.executemany("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?)", lines)
 
+    def delete_receipt(self, retailer: str, receipt_id: str):
+        """Remove exactly one receipt and its lines in one transaction."""
+        if retailer not in RETAILERS or not isinstance(receipt_id, str) or not receipt_id.strip():
+            raise ValueError("Invalid receipt identifier")
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM items WHERE retailer=? AND receipt_id=?", (retailer, receipt_id))
+            result = conn.execute("DELETE FROM receipts WHERE retailer=? AND receipt_id=?", (retailer, receipt_id))
+            return result.rowcount == 1
+
     def summary(self, month: str):
         with closing(self._connect()) as conn:
             counts = dict(conn.execute("SELECT retailer, SUM(total_cents) FROM receipts WHERE substr(purchased,1,7)=? GROUP BY retailer", (month,)))

@@ -7,3 +7,23 @@ import_receipt:
       required: true
       selector:
         object:
+delete_receipt:
+  name: Delete specific receipt
+  description: Permanently remove one receipt and all its lines from the local database. Requires administrator access and explicit confirmation.
+  fields:
+    retailer:
+      required: true
+      selector:
+        select:
+          options:
+            - walmart
+            - costco
+            - sams_club
+    receipt_id:
+      required: true
+      selector:
+        text:
+    confirm:
+      required: true
+      selector:
+        boolean:

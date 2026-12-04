@@ -1,6 +1,6 @@
 # Shopping Intelligence for Home Assistant
 
-**0.1.0-alpha.1 — local-import foundation; not production ready.**
+**0.1.0-alpha.2 — local-import foundation; not production ready.**
 
 This independent project aims to use household purchase history from Walmart, Costco and Sam's Club to provide replenishment suggestions. It is not affiliated with these retailers. This alpha does not log in to retailer accounts or automatically retrieve orders. It imports normalized itemized receipts via an administrative action and exposes aggregate sensors. No shopping list changes are performed.
 
@@ -25,4 +25,8 @@ Run `python -m unittest discover -s tests -v` from the repository root. These ar
 
 ## Publishing
 
-This repository is private during development. Do not publish as a stable or Marketplace-ready integration until testing and repository metadata are complete. License selection is proposed, pending owner approval.
+This repository is public, but the integration is an experimental alpha. Do not publish as a stable or Marketplace-ready integration until testing and repository metadata are complete. License selection is proposed, pending owner approval.
+
+## Receipt cleanup
+
+The administrator-only `shopping_intelligence.delete_receipt` action removes one exact retailer/receipt ID pair and requires `confirm: true`. This is irreversible without a copy of the receipt. No bulk deletion is provided.
