@@ -1,0 +1,16 @@
+action: shopping_intelligence.import_receipt
+data:
+  receipt:
+    retailer: walmart
+    receipt_id: synthetic-example-001
+    purchased: '2026-12-04'
+    total: '8.49'
+    items:
+      - line_id: '1'
+        product: Milk
+        quantity: '1'
+        amount: '3.49'
+      - line_id: '2'
+        product: Eggs
+        quantity: '1'
+        amount: '5.00'

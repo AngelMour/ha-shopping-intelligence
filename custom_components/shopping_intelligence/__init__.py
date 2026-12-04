@@ -1,0 +1,34 @@
+"""Shopping Intelligence alpha: local receipt import and aggregate sensors."""
+import voluptuous as vol
+from homeassistant.const import Platform
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
+from .const import DOMAIN
+from .coordinator import ShoppingCoordinator
+
+PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
+
+async def async_setup_entry(hass, entry):
+    coordinator = ShoppingCoordinator(hass, entry)
+    await coordinator.async_config_entry_first_refresh()
+    entry.runtime_data = coordinator
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    async def import_receipt(call):
+        try:
+            await hass.async_add_executor_job(coordinator.store.import_receipt, dict(call.data["receipt"]))
+        except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
+            raise HomeAssistantError("Invalid receipt payload") from exc
+        await coordinator.async_request_refresh()
+
+    # Receipt imports are administrative; no retailer credentials or automatic list edits.
+    from homeassistant.helpers.service import async_register_admin_service
+    async_register_admin_service(hass, DOMAIN, "import_receipt", import_receipt,
+                                 schema=vol.Schema({vol.Required("receipt"): dict}))
+    return True
+
+async def async_unload_entry(hass, entry):
+    if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        hass.services.async_remove(DOMAIN, "import_receipt")
+        return True
+    return False

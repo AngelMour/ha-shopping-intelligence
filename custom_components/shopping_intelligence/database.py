@@ -1,0 +1,65 @@
+"""Local receipt store; independent of Home Assistant Recorder."""
+import sqlite3
+from contextlib import closing
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+RETAILERS = {"walmart", "costco", "sams_club"}
+
+class PurchaseStore:
+    def __init__(self, path: str):
+        self.path = path
+
+    def _connect(self):
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.path, timeout=10)
+        conn.execute("""CREATE TABLE IF NOT EXISTS receipts (
+            retailer TEXT NOT NULL, receipt_id TEXT NOT NULL, purchased TEXT NOT NULL,
+            total_cents INTEGER NOT NULL, PRIMARY KEY (retailer, receipt_id))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS items (
+            retailer TEXT NOT NULL, receipt_id TEXT NOT NULL, line_id TEXT NOT NULL,
+            product TEXT NOT NULL, quantity TEXT NOT NULL, amount_cents INTEGER NOT NULL,
+            PRIMARY KEY(retailer, receipt_id, line_id))""")
+        return conn
+
+    @staticmethod
+    def _cents(value):
+        amount = Decimal(str(value))
+        if not amount.is_finite() or amount != amount.quantize(Decimal("0.01")):
+            raise ValueError("Expected currency with at most two decimal places")
+        return int(amount * 100)
+
+    def import_receipt(self, receipt):
+        retailer = receipt["retailer"]
+        if retailer not in RETAILERS:
+            raise ValueError("Unsupported retailer")
+        receipt_id = str(receipt["receipt_id"]).strip()
+        if not receipt_id:
+            raise ValueError("Missing receipt identifier")
+        purchased = date.fromisoformat(receipt["purchased"]).isoformat()
+        total = self._cents(receipt["total"])
+        lines = []
+        for line in receipt["items"]:
+            line_id = str(line["line_id"]).strip()
+            product = str(line["product"]).strip()
+            quantity = Decimal(str(line["quantity"]))
+            if not line_id or not product or not quantity.is_finite() or quantity <= 0:
+                raise ValueError("Invalid receipt line")
+            lines.append((retailer, receipt_id, line_id, product, str(quantity), self._cents(line["amount"])))
+        if len({line[2] for line in lines}) != len(lines):
+            raise ValueError("Duplicate line identifier")
+        with closing(self._connect()) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO receipts VALUES (?, ?, ?, ?)", (retailer, receipt_id, purchased, total))
+            conn.execute("DELETE FROM items WHERE retailer=? AND receipt_id=?", (retailer, receipt_id))
+            conn.executemany("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?)", lines)
+
+    def summary(self, month: str):
+        with closing(self._connect()) as conn:
+            counts = dict(conn.execute("SELECT retailer, SUM(total_cents) FROM receipts WHERE substr(purchased,1,7)=? GROUP BY retailer", (month,)))
+            return {
+                "monthly_cents": {r: counts.get(r, 0) for r in sorted(RETAILERS)},
+                "receipt_count": conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0],
+                "products_tracked": conn.execute("SELECT COUNT(DISTINCT lower(trim(product))) FROM items").fetchone()[0],
+                "last_purchase": conn.execute("SELECT MAX(purchased) FROM receipts").fetchone()[0],
+            }

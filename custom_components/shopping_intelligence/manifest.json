@@ -1,0 +1,12 @@
+{
+  "domain": "shopping_intelligence",
+  "name": "Shopping Intelligence",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": [],
+  "iot_class": "local_polling",
+  "requirements": [],
+  "version": "0.1.0-alpha.1",
+  "documentation": "https://github.com/AngelMour/ha-shopping-intelligence",
+  "issue_tracker": "https://github.com/AngelMour/ha-shopping-intelligence/issues"
+}

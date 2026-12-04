@@ -1,0 +1,9 @@
+import_receipt:
+  name: Import normalized receipt
+  description: Import or replace a validated itemized receipt in the local database. Does not contact a retailer or change the shopping list.
+  fields:
+    receipt:
+      name: Receipt
+      required: true
+      selector:
+        object:

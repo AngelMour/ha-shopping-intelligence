@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Shopping Intelligence",
+        "description": "Set up the local receipt database. This alpha does not connect to retailer accounts."
+      }
+    },
+    "abort": {
+      "already_configured": "Shopping Intelligence is already configured."
+    }
+  }
+}
