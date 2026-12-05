@@ -121,3 +121,21 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(self.request("POST",fields=report)[0],400)
         self.assertEqual(self.request("POST",fields={**fields,"action":"pair_revoke"})[0],303)
         self.assertNotIn("Accepted by exporter: 2",self.request()[1])
+
+
+    def test_transport_status_distinguishes_report_history(self):
+        from types import SimpleNamespace
+        from threading import Event
+        from hashlib import sha256
+        account=SimpleNamespace(account_key="fixture-key")
+        ready=Event()
+        ready.set()
+        subscriber=SimpleNamespace(owner=sha256(b"fixture-a").hexdigest(),
+                                   receiver=SimpleNamespace(bindings={"fixture-key":object()}),
+                                   ready=ready)
+        with patch.object(server,"MQTT_SUBSCRIBER",subscriber):
+            self.assertIn("awaiting signed reports",server.transport_status("fixture-a",account))
+            self.assertIn("signed report on record",server.transport_status("fixture-a",account,{"received":1}))
+            self.assertIn("not enabled for this account",server.transport_status("fixture-b",account,{"received":1}))
+            ready.clear()
+            self.assertIn("reconnecting",server.transport_status("fixture-a",account,{"received":1}))
