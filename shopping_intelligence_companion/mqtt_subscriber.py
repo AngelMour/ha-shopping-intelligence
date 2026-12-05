@@ -1,5 +1,6 @@
 """Opt-in TLS MQTT subscription. No network connection at import time."""
 import logging
+import hashlib
 import ssl
 import threading
 import paho.mqtt.client as mqtt
@@ -39,9 +40,13 @@ class Subscriber:
     def _disconnected(self,_client,_userdata,_flags,_reason,_properties):
         self.ready.clear()
 
-    def _message(self,_client,_userdata,message):
+    def _message(self,client,_userdata,message):
         try:
-            self.receiver.receive(message.topic,message.payload,retained=message.retain)
+            accepted=self.receiver.receive(message.topic,message.payload,retained=message.retain)
+            if accepted:
+                # Only acknowledge committed, validated reports. ACL restricts the writer.
+                digest=hashlib.sha256(message.payload).hexdigest()
+                client.publish(message.topic.removesuffix('/report')+'/ack',digest,qos=1,retain=False)
         except Exception:
             # Never include topic, payload, credentials or database paths in logs.
             LOG.warning("MQTT report processing failed")
