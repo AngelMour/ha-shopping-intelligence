@@ -35,4 +35,6 @@ def build_subscriber(data, options_path=Path("/data/options.json")):
     if credentials["username"]!="companion":
         raise ValueError("Dedicated companion credential required")
     from mqtt_subscriber import Subscriber
-    return Subscriber(options["mqtt_host"],options["mqtt_port"],str(private/"ca.crt"),credentials["username"],credentials["password"],ReportReceiver([(account,pairing)]))
+    subscriber=Subscriber(options["mqtt_host"],options["mqtt_port"],str(private/"ca.crt"),credentials["username"],credentials["password"],ReportReceiver([(account,pairing)]))
+    subscriber.owner=owner
+    return subscriber
