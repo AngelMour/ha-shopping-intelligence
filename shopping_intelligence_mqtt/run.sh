@@ -8,16 +8,19 @@ case "$mode" in
 esac
 # Never generate credentials or a certificate on startup; provisioning is separate.
 for file in passwords acl server.crt server.key; do
-    if [ ! -s "/data/mqtt/$file" ]; then
+    if [ ! -s "/data/provisioned/broker/$file" ]; then
         echo "Broker not provisioned: required TLS or ACL material is absent."
         exit 1
     fi
 done
+# Allow traversal to broker material without granting access to private CA or client passwords.
+chown root:mosquitto /data/provisioned
+chmod 750 /data/provisioned
 # Only the dedicated broker user needs access to these files.
-chown root:mosquitto /data/mqtt
-chmod 750 /data/mqtt
+chown root:mosquitto /data/provisioned/broker
+chmod 750 /data/provisioned/broker
 for file in passwords acl server.crt server.key; do
-    chown root:mosquitto "/data/mqtt/$file"
-    chmod 640 "/data/mqtt/$file"
+    chown root:mosquitto "/data/provisioned/broker/$file"
+    chmod 640 "/data/provisioned/broker/$file"
 done
 exec mosquitto -c /etc/mosquitto/si.conf
