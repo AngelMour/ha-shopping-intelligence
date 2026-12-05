@@ -4,10 +4,18 @@ $ErrorActionPreference = 'Stop'
 $dir = Join-Path $env:LOCALAPPDATA 'ShoppingIntelligence'
 $config = Join-Path $dir 'credentials.xml'
 $script = Join-Path $HOME 'walmart-sync.mjs'
+function New-HiddenSyncAction {
+  $launcher=Join-Path $dir 'run-hidden.vbs'
+  $ps=Join-Path $PSHOME 'powershell.exe'
+  $command='"' + $ps + '" -NoProfile -File "' + $PSCommandPath + '"'
+  $vbs='Set sh = CreateObject("WScript.Shell")' + [Environment]::NewLine + 'WScript.Quit sh.Run("' + $command.Replace('"','""') + '", 0, True)'
+  Set-Content -Path $launcher -Value $vbs -Encoding Unicode
+  New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\wscript.exe') -Argument ('//B //Nologo "' + $launcher + '"')
+}
 if ($UpdateTask) {
   $task = Get-ScheduledTask -TaskName 'Shopping Intelligence Walmart Sync'
   if ($task.State -eq 'Running') { throw 'Synchronization is running; do not update the task yet.' }
-  $action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument ('-NoProfile -WindowStyle Hidden -File "' + $PSCommandPath + '"')
+  $action = New-HiddenSyncAction
   Set-ScheduledTask -TaskName 'Shopping Intelligence Walmart Sync' -Action $action | Out-Null
   Write-Output 'Existing task updated; credentials and schedule retained.'
   exit
@@ -21,7 +29,7 @@ if ($Install) {
   [pscustomobject]@{Url=$url;HA=$ha;Walmart=$wm} | Export-Clixml -Path $config
   $node = (Get-Command node.exe -ErrorAction Stop).Source
   Set-Content -Path (Join-Path $dir 'node-path.txt') -Value $node
-  $action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument ('-NoProfile -WindowStyle Hidden -File "' + $PSCommandPath + '"')
+  $action = New-HiddenSyncAction
   $trigger = New-ScheduledTaskTrigger -Daily -At 7pm
   $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
   $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -StartWhenAvailable
@@ -50,6 +58,18 @@ try {
     Get-Content $errLog -Tail 20 | Add-Content -Path $log
   }
 } finally {
+  # Report only operational status; no receipt details or credentials.
+  try {
+    if ($null -ne $code -and $code -eq 0) { $status='ok' } else { $status='failed' }
+    $base=[Uri]$env:SHOPPING_HA_URL
+    if ($base.Scheme -ne 'https' -or $base.UserInfo) { throw 'Invalid HTTPS endpoint' }
+    $target=[Uri]::new($base,'/api/states/sensor.shopping_intelligence_walmart_sync')
+    $body=@{state=$status;attributes=@{friendly_name='Walmart synchronization';last_attempt=[DateTime]::UtcNow.ToString('o')}} | ConvertTo-Json -Depth 4
+    Invoke-RestMethod -Uri $target -Method Post -Headers @{Authorization=('Bearer '+$env:SHOPPING_HA_TOKEN)} -ContentType 'application/json' -Body $body -MaximumRedirection 0 -TimeoutSec 20 | Out-Null
+  } catch {
+    Add-Content -Path (Join-Path $dir 'last-sync.log') -Value 'Home Assistant heartbeat delivery failed.'
+    if ($code -eq 0) { $code=2 }
+  }
   Remove-Item Env:SHOPPING_HA_TOKEN,Env:WALMART_INVOICE_MCP_TOKEN,Env:SHOPPING_HA_URL -ErrorAction SilentlyContinue
 }
 exit $code
