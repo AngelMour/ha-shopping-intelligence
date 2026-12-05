@@ -102,3 +102,26 @@ class ReviewEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_unloaded(self):
         self.hass.data.clear()
         self.assertEqual((await self.request(self.review)).status,503)
+
+    async def test_filters_and_bounded_item_detail(self):
+        self.store.import_receipt(dict(retailer="walmart",receipt_id="other",purchased="2026-11-01",
+            total="8.00",items=[dict(line_id="1",product="Bread",quantity="2",amount="8.00")]))
+        result=await self.request(dict(self.review,filters={"product":"milk","retailer":"walmart",
+            "date_from":"2026-12-01","min_cents":349,"max_cents":349}))
+        self.assertEqual(result.status,200)
+        self.assertEqual(result.data["matched"],1)
+        self.assertEqual(result.data["counts"]["unknown"],2)
+        self.assertEqual(result.data["receipts"][0]["receipt_id"],"synthetic")
+        self.assertEqual(result.data["receipts"][0]["item_count"],1)
+        items={"operation":"items","retailer":"walmart","receipt_id":"synthetic","limit":40,"offset":0}
+        result=await self.request(items)
+        self.assertEqual(result.status,200)
+        self.assertEqual(result.data["items"],[{"product":"Milk","quantity":"1","amount_cents":349}])
+        self.assertEqual((await self.request(items,token="0"*64)).status,403)
+        for invalid in (dict(items,limit=41),dict(items,offset=-1),dict(items,receipt_id="missing"),
+                        dict(items,retailer="costco"),dict(items,extra=True),
+                        dict(self.review,filters={"product":"x"*101}),
+                        dict(self.review,filters={"min_cents":True}),
+                        dict(self.review,filters={"date_from":"2026-12-02","date_to":"2026-12-01"})):
+            self.assertEqual((await self.request(invalid)).status,400)
+        self.coordinator.async_request_refresh.assert_not_awaited()
