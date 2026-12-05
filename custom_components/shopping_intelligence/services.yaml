@@ -43,3 +43,22 @@ lookup_receipt:
       required: true
       selector:
         text:
+get_recommendations:
+  name: Get household shopping recommendations
+  description: Read-only purchase-cycle estimates, not measured inventory. Requires administrator access.
+  fields:
+    household:
+      required: true
+      selector:
+        select:
+          options:
+            - tulsa
+            - rexburg
+    limit:
+      default: 20
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 1
+          mode: box
