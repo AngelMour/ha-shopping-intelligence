@@ -40,3 +40,31 @@ class CostcoSavedExportTests(unittest.TestCase):
             preview([self.record,self.record])
         with self.assertRaises(ValueError):
             preview({})
+
+
+    def test_cli_preview_aggregate_only(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "receipts.json"
+            path.write_text(json.dumps([self.record]), encoding="utf-8")
+            command = [sys.executable, "-m", "connector_lab.costco_preview", str(path)]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            stats = json.loads(result.stdout)
+            self.assertEqual(stats["eligible"], 1)
+            self.assertEqual(stats["product_lines"], 1)
+            self.assertEqual(stats["distinct_product_ids"], 1)
+            for secret in ("SYNTHETIC", "Fixture item", "0000000012345678"):
+                self.assertNotIn(secret, result.stdout)
+            path.write_text(json.dumps([self.record, self.record]), encoding="utf-8")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn("0000000012345678", result.stdout)
+            path.write_text(json.dumps([dict(self.record, transactionType="Refund")]), encoding="utf-8")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(json.loads(result.stdout)["exclusions"], {"refund":1})
