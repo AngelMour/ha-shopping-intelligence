@@ -56,96 +56,12 @@ $code=1
 function Note($message) {
   Add-Content -Path $launcherLog -Value ([DateTime]::UtcNow.ToString('o')+' '+$message)
 }
-
 function Send-SignedSyncReport([int]$CollectionCode) {
   # Presence of this local configuration is explicit opt-in after account verification.
   $reportConfig=Join-Path $dir 'signed-report.json'
   if (!(Test-Path -LiteralPath $reportConfig)) { Note 'Signed reporting not configured; existing workflow retained.'; return }
   $settings=Get-Content -LiteralPath $reportConfig -Raw | ConvertFrom-Json
-  if ($settings.accountVerified -ne $true -or $settings.accountKey -cnotmatch '^[0-9a-f]{32}
-  if (Get-NetTCPConnection -LocalPort 8924 -State Listen -ErrorAction SilentlyContinue) { throw 'Relay port already occupied' }
-  $env:SHOPPING_HA_URL=$cfg.Url
-  $env:SHOPPING_HA_TOKEN=Reveal $cfg.HA
-  $env:WALMART_INVOICE_MCP_TOKEN=Reveal $cfg.Walmart
-  $node=(Get-Content (Join-Path $dir 'node-path.txt') -Raw).Trim()
-  if (!(Test-Path $script)) { throw 'Collection script missing' }
-  $p=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --collect --changed') -RedirectStandardOutput $log -RedirectStandardError $errLog -WindowStyle Hidden -PassThru
-  # Acquire and retain the process handle before polling or waiting.
-  $processHandle=$p.Handle
-  $deadline=[DateTime]::UtcNow.AddSeconds(30)
-  $ready=$false
-  while (!$p.HasExited -and [DateTime]::UtcNow -lt $deadline) {
-    $listener=Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8924 -State Listen -ErrorAction SilentlyContinue
-    if ($listener) {
-      foreach ($l in $listener) {
-        $owner=Get-CimInstance Win32_Process -Filter "ProcessId = $($l.OwningProcess)"
-        if ($owner.Name -eq 'node.exe' -and $owner.CommandLine -match 'walmart-invoice-mcp') {
-          $ready=$true
-          break
-        }
-      }
-    }
-    if ($ready) { break }
-    Start-Sleep -Milliseconds 500
-    $p.Refresh()
-  }
-  if ($ready -and !$p.HasExited) {
-    Note 'Local Walmart relay verified; opening extension dashboard.'
-    try {
-      Start-Process 'chrome.exe' -ArgumentList 'chrome-extension://bndkihecbbkoligeekekdgommmdllfpe/dashboard.html' -ErrorAction Stop
-    } catch { Note 'Chrome wake-up launch failed; checking existing connection.' }
-  } else { Note 'Relay readiness not verified; no automatic Chrome launch.' }
-  $p.WaitForExit()
-  $actualExitCode=$p.ExitCode
-  if ($null -eq $actualExitCode) {
-    Note 'Node exit code unavailable; refusing to report success.'
-    $code=1
-  } else {
-    $code=[int]$actualExitCode
-  }
-  Note ("Node exit code: "+$code)
-  $p.Dispose()
-} catch {
-  Note 'Launcher failed before completion (check relay port, script and Windows permissions).'
-  $code=1
-} finally {
-  try {
-    if ($code -eq 0) { $status='ok' } else { $status='failed' }
-    $base=[Uri]$env:SHOPPING_HA_URL
-    if ($base.Scheme -ne 'https' -or $base.UserInfo) { throw 'Invalid HTTPS endpoint' }
-    $target=[Uri]::new($base,'/api/services/shopping_intelligence/record_sync')
-    $body=@{retailer='walmart';status=$status} | ConvertTo-Json -Depth 4
-    Invoke-RestMethod -Uri $target -Method Post -Headers @{Authorization=('Bearer '+$env:SHOPPING_HA_TOKEN)} -ContentType 'application/json' -Body $body -MaximumRedirection 0 -TimeoutSec 20 | Out-Null
-    Note ('Persistent sync status delivered: '+$status)
-  } catch {
-    Note 'Home Assistant heartbeat delivery failed.'
-    if ($code -eq 0) { $code=2 }
-  }
-  try {
-    Send-SignedSyncReport $code
-  } catch {
-    Note 'Signed report delivery or validation failed.'
-    if ($code -eq 0) { $code=4 }
-  }
-  try {
-    $summary=Join-Path $dir 'last-sync.log'
-    Set-Content -Path $summary -Value ('Run ID: '+$runId)
-    if (Test-Path $log) { Get-Content $log | Add-Content $summary }
-    if (Test-Path $errLog) {
-      Copy-Item $errLog (Join-Path $dir 'last-sync-error.log') -Force
-      if ($code -ne 0) { Get-Content $errLog -Tail 20 | Add-Content $summary }
-    }
-    Get-Content $launcherLog | Add-Content $summary
-    Note ('Final task exit code: '+$code)
-    Add-Content $summary -Value ('Final task exit code: '+$code)
-  } finally {
-    Remove-Item Env:SHOPPING_HA_TOKEN,Env:WALMART_INVOICE_MCP_TOKEN,Env:SHOPPING_HA_URL -ErrorAction SilentlyContinue
-    $mutex.ReleaseMutex()
-    $mutex.Dispose()
-  }
-}
-exit $code
- -or !$settings.brokerHost -or $settings.brokerPort -lt 1 -or $settings.brokerPort -gt 65535) { throw 'Signed report configuration invalid or account not verified' }
+  if ($settings.accountVerified -ne $true -or $settings.accountKey -cnotmatch '^[0-9a-f]{32}$' -or !$settings.brokerHost -or $settings.brokerPort -lt 1 -or $settings.brokerPort -gt 65535) { throw 'Signed report configuration invalid or account not verified' }
   $lab=Join-Path $HOME 'ShoppingIntelligenceLab'
   $signer=Join-Path $lab 'exporter-pairing.ps1'
   $publisher=Join-Path $lab 'publish-report.py'
@@ -226,6 +142,7 @@ try {
   Note 'Launcher failed before completion (check relay port, script and Windows permissions).'
   $code=1
 } finally {
+  $collectionCode=$code
   try {
     if ($code -eq 0) { $status='ok' } else { $status='failed' }
     $base=[Uri]$env:SHOPPING_HA_URL
@@ -237,6 +154,12 @@ try {
   } catch {
     Note 'Home Assistant heartbeat delivery failed.'
     if ($code -eq 0) { $code=2 }
+  }
+  try {
+    Send-SignedSyncReport $collectionCode
+  } catch {
+    Note 'Signed report delivery or validation failed.'
+    if ($code -eq 0) { $code=4 }
   }
   try {
     $summary=Join-Path $dir 'last-sync.log'
