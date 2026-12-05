@@ -6,7 +6,7 @@
   "dependencies": [],
   "iot_class": "local_polling",
   "requirements": [],
-  "version": "0.2.0-alpha.3",
+  "version": "0.2.0-alpha.4",
   "documentation": "https://github.com/AngelMour/ha-shopping-intelligence",
   "issue_tracker": "https://github.com/AngelMour/ha-shopping-intelligence/issues"
 }
