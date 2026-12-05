@@ -1,7 +1,9 @@
 user exporter_a
 topic write shopping-intelligence/v1/a/report
 topic write shopping-intelligence/v1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/report
+topic read shopping-intelligence/v1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ack
 user exporter_b
 topic write shopping-intelligence/v1/b/report
 user companion
 topic read shopping-intelligence/v1/+/report
+topic write shopping-intelligence/v1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ack
