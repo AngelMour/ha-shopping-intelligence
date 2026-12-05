@@ -3,6 +3,10 @@ on:
   push:
     paths:
       - 'shopping_intelligence_mqtt/**'
+      - 'tools/provision-mqtt.py'
+      - 'tools/test_provision_mqtt.py'
+      - 'tools/mqtt-credentials.ps1'
+      - 'tools/publish-report.py'
       - '.github/workflows/mqtt-package.yml'
   workflow_dispatch:
 permissions:
@@ -22,3 +26,28 @@ jobs:
           set -e
           test "$code" -eq 1
           echo "$output" | grep -F 'Broker not provisioned'
+      - run: sudo apt-get update && sudo apt-get install -y mosquitto openssl
+      - run: python3 tools/test_provision_mqtt.py
+  windows-credentials:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install paho-mqtt==2.1.0
+      - name: Windows DPAPI round trip
+        shell: pwsh
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "si-dpapi-test"
+          $key = "a" * 32
+          $folder = Join-Path $env:LOCALAPPDATA "ShoppingIntelligence\MQTT"
+          New-Item -ItemType Directory -Force -Path $folder | Out-Null
+          $fixture = "fixture-only-" + ("x" * 40)
+          $secret = ConvertTo-SecureString $fixture -AsPlainText -Force
+          ConvertFrom-SecureString $secret | Set-Content -Encoding ASCII (Join-Path $folder ($key + ".dpapi"))
+          python -c "import runpy; m=runpy.run_path('tools/publish-report.py'); assert m['windows_password']('a'*32)=='fixture-only-'+'x'*40"
+          if ($LASTEXITCODE -ne 0) { throw "DPAPI round trip failed" }
+          & ./tools/mqtt-credentials.ps1 -Action Forget -AccountKey $key
+          if (Test-Path (Join-Path $folder ($key + ".dpapi"))) { throw "Credential removal failed" }
