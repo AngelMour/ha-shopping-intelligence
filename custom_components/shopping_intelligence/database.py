@@ -115,12 +115,48 @@ class PurchaseStore:
             ).fetchone()
             return {"found": row is not None, "purchased": row[0] if row else None}
 
-    def household_review(self, limit=25, offset=0, household="unknown"):
-        """List receipts for one effective household, without addresses or payment data."""
+    def household_review(self, limit=25, offset=0, household="unknown", filters=None):
+        """Filter effective household receipts without exposing payment or address data."""
         if household not in ("tulsa", "rexburg", "unknown"):
             raise ValueError("Invalid household")
-        if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
+        if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or not 0 <= offset <= 100000:
             raise ValueError("Invalid pagination")
+        filters = {} if filters is None else filters
+        if not isinstance(filters, dict) or set(filters) - {"product", "retailer", "date_from", "date_to", "min_cents", "max_cents"}:
+            raise ValueError("Invalid filters")
+        where = ["COALESCE(o.household,r.household)=?"]
+        params = [household]
+        product = filters.get("product", "")
+        if not isinstance(product, str) or len(product) > 100:
+            raise ValueError("Invalid product search")
+        if product.strip():
+            where.append("EXISTS (SELECT 1 FROM items i WHERE i.retailer=r.retailer AND i.receipt_id=r.receipt_id AND instr(lower(i.product),lower(?))>0)")
+            params.append(product.strip())
+        retailer = filters.get("retailer", "")
+        if retailer:
+            if retailer not in RETAILERS:
+                raise ValueError("Invalid retailer")
+            where.append("r.retailer=?")
+            params.append(retailer)
+        for key, operator in (("date_from", ">="), ("date_to", "<=")):
+            value = filters.get(key, "")
+            if value:
+                if not isinstance(value,str) or date.fromisoformat(value).isoformat() != value:
+                    raise ValueError("Invalid date")
+                where.append(f"r.purchased{operator}?")
+                params.append(value)
+        for key, operator in (("min_cents", ">="), ("max_cents", "<=")):
+            if key in filters:
+                value = filters[key]
+                if type(value) is not int or not 0 <= value <= 100000000:
+                    raise ValueError("Invalid amount")
+                where.append(f"r.total_cents{operator}?")
+                params.append(value)
+        if filters.get("date_from") and filters.get("date_to") and filters["date_from"] > filters["date_to"]:
+            raise ValueError("Invalid date range")
+        if filters.get("min_cents",0) > filters.get("max_cents",100000000):
+            raise ValueError("Invalid amount range")
+        joined = " FROM receipts r LEFT JOIN household_overrides o USING (retailer,receipt_id) WHERE " + " AND ".join(where)
         with closing(self._connect()) as conn:
             conn.execute("BEGIN")
             counts = dict(conn.execute("""
@@ -128,18 +164,31 @@ class PurchaseStore:
                 FROM receipts r LEFT JOIN household_overrides o USING (retailer, receipt_id)
                 GROUP BY COALESCE(o.household,r.household)
             """))
-            rows = conn.execute("""
-                SELECT r.retailer,r.receipt_id,r.purchased,r.total_cents,r.household,
-                       COALESCE(o.household,r.household), o.household IS NOT NULL
-                FROM receipts r LEFT JOIN household_overrides o USING (retailer,receipt_id)
-                WHERE COALESCE(o.household,r.household)=?
-                ORDER BY r.purchased DESC,r.retailer,r.receipt_id LIMIT ? OFFSET ?
-            """, (household,limit,offset)).fetchall()
+            matched = conn.execute("SELECT COUNT(*)"+joined,params).fetchone()[0]
+            rows = conn.execute("""SELECT r.retailer,r.receipt_id,r.purchased,r.total_cents,r.household,
+                       COALESCE(o.household,r.household), o.household IS NOT NULL,
+                       (SELECT COUNT(*) FROM items i WHERE i.retailer=r.retailer AND i.receipt_id=r.receipt_id)
+                """+joined+" ORDER BY r.purchased DESC,r.retailer,r.receipt_id LIMIT ? OFFSET ?", (*params,limit,offset)).fetchall()
             return {"counts": {k: counts.get(k,0) for k in ("tulsa","rexburg","unknown")},
-                    "offset": offset, "limit": limit, "household": household, "receipts": [
-                        {"retailer": r, "receipt_id": i, "purchased": d, "total_cents": t, "source_household": h,
-                         "effective_household": e, "manual_override": bool(m)}
-                        for r,i,d,t,h,e,m in rows]}
+                    "matched":matched, "offset":offset, "limit":limit, "household":household, "receipts":[
+                        {"retailer":r,"receipt_id":i,"purchased":d,"total_cents":t,"source_household":h,
+                         "effective_household":e,"manual_override":bool(m),"item_count":n}
+                        for r,i,d,t,h,e,m,n in rows]}
+
+    def household_receipt_items(self, retailer, receipt_id, limit=40, offset=0):
+        """Bounded exact-receipt item list; no credentials or payment metadata."""
+        if retailer not in RETAILERS or not isinstance(receipt_id,str) or not 1 <= len(receipt_id) <= 128:
+            raise ValueError("Invalid receipt")
+        if type(limit) is not int or not 1 <= limit <= 40 or type(offset) is not int or not 0 <= offset <= 100000:
+            raise ValueError("Invalid pagination")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN")
+            if not conn.execute("SELECT 1 FROM receipts WHERE retailer=? AND receipt_id=?",(retailer,receipt_id)).fetchone():
+                raise ValueError("Receipt not found")
+            count=conn.execute("SELECT COUNT(*) FROM items WHERE retailer=? AND receipt_id=?",(retailer,receipt_id)).fetchone()[0]
+            rows=conn.execute("""SELECT product,quantity,amount_cents FROM items WHERE retailer=? AND receipt_id=?
+                              ORDER BY line_id LIMIT ? OFFSET ?""",(retailer,receipt_id,limit,offset)).fetchall()
+            return {"count":count,"limit":limit,"offset":offset,"items":[{"product":p[:500],"quantity":q[:50],"amount_cents":a} for p,q,a in rows]}
 
     def set_household_override(self, retailer, receipt_id, household, expected_household):
         """Set a reversible exact-receipt override; None restores exporter evidence."""
