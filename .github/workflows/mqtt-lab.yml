@@ -1,0 +1,21 @@
+name: Isolated MQTT transport tests
+on:
+  push:
+    paths:
+      - 'mqtt_lab/**'
+      - '.github/workflows/mqtt-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  permissions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y mosquitto
+      - run: python -m pip install paho-mqtt==2.1.0
+      - run: bash mqtt_lab/test_broker.sh
