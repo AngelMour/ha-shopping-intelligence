@@ -108,6 +108,19 @@ try{
      await pause(1000);
    }
    if(!completed)throw new Error("Could not confirm order discovery completion; inspect extension before retrying.");
+   // Inspect the same export format used by the verified importer before launching a job.
+   let missing=0, checked=0, end=false;
+   for(let offset=0;offset<10000;offset+=50){
+     const rows=records(await call("export_orders",{provider:"WALMART_US",includeInvoices:true,limit:50,offset}));
+     checked+=rows.length;
+     missing+=rows.filter(o=>!o.invoice||!Array.isArray(o.invoice.items)).length;
+     if(rows.length<50){end=true;break;}
+   }
+   if(!end||!checked)throw new Error("Could not verify complete invoice inventory.");
+   console.log("Invoice precheck:",checked,"orders;",missing,"missing invoices.");
+   if(missing===0){
+     console.log("No missing invoices; skipping invoice collection.");
+   }else{
    console.log("Starting missing invoice collection.");
    const launched=await call("collect_invoices",{provider:"WALMART_US"});
    if(launched?.success===false||launched?.ok===false||launched?.error)throw new Error("Invoice job rejected.");
@@ -125,6 +138,8 @@ try{
      await pause(1000);
    }
    if(!invoiceDone)throw new Error("Could not confirm invoice job completion; inspect extension before retrying.");
+   }
+
  }
 
 
