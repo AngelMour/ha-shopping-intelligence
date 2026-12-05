@@ -34,7 +34,7 @@ param($Action,$AccountKey,$Outcome,$Discovered,$Accepted,$Unchanged,$Failed)
 import json, sys, os
 assert "--require-companion-ack" in sys.argv
 assert not any(k in os.environ for k in ("SHOPPING_HA_TOKEN","WALMART_INVOICE_MCP_TOKEN","SHOPPING_HA_URL"))
-lines=sys.stdin.read().splitlines()
+lines=sys.stdin.buffer.read().decode('utf-8-sig').strip().splitlines()
 assert len(lines)==2 and lines[1]=="fixture-signature"
 report=json.loads(lines[0])
 assert report["accepted"]+report["unchanged"]+report["failed"]<=report["discovered"]
@@ -65,6 +65,7 @@ sys.exit(int(os.environ.get("SI_TEST_EXIT","0")))
   Send-SignedSyncReport 1
   $env:SI_TEST_EXIT='2'
   Reject { Case complete 1 1 0 0 0 }
+  $global:LASTEXITCODE=0
   Write-Output 'Synthetic scheduled reporting tests passed.'
 } finally {
   Remove-Item Env:SI_TEST_EXIT,Env:SHOPPING_HA_TOKEN,Env:WALMART_INVOICE_MCP_TOKEN,Env:SHOPPING_HA_URL -ErrorAction SilentlyContinue
