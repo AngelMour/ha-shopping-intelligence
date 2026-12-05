@@ -1,0 +1,17 @@
+name: Shopping Intelligence MQTT (Preview)
+version: "0.1.0-alpha.1"
+slug: shopping_intelligence_mqtt
+description: Dedicated TLS report broker; disabled until provisioned.
+url: https://github.com/AngelMour/ha-shopping-intelligence
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: manual
+init: false
+ports:
+  8883/tcp: null
+ports_description:
+  8883/tcp: Dedicated TLS MQTT (enable only after provisioning)
+options: {}
+schema: {}
