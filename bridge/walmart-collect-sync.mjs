@@ -1,7 +1,9 @@
 // Import only with explicit --one or --all; otherwise preview.
 const args=process.argv.slice(2);
 const collect=args.includes("--collect");
-const mode=args.filter(x=>x!=="--collect");
+const auditHouseholds=args.includes("--audit-households");
+const mode=args.filter(x=>x!=="--collect"&&x!=="--audit-households");
+if(auditHouseholds&&(collect||mode.length))throw new Error("Household audit must run read-only.");
 if(collect && (mode.length!==1||mode[0]!=="--changed"))throw new Error("Collection requires --changed");
 if(mode.some(x=>!["--one","--all","--changed"].includes(x))||mode.length>1)throw new Error("Use no flag, --one, --all, or --changed");
 const write=mode.length===1;
@@ -61,6 +63,25 @@ function household(i){
  const t=/\bTulsa\s*,?\s*(?:OK|Oklahoma)\s+741\d{2}\b/i.test(a);
  const r=/\bRexburg\s*,?\s*(?:ID|Idaho)\s+83440\b/i.test(a);
  return t===r?"unknown":t?"tulsa":"rexburg";
+}
+// Read-only, aggregate diagnostics. Never print addresses, names, receipt IDs or products.
+const householdAudit={known:0,unknown:0,in_store:0,not_in_store_or_unspecified:0,by_evidence:{},by_field_presence:{},location_field_names:{}};
+function countAudit(o,receipt){
+ if(receipt.household!=="unknown"){householdAudit.known++;return;}
+ householdAudit.unknown++;
+ const i=o.invoice||{};
+ const s=o.summary||{};
+ const store=i.isInStore===true;
+ householdAudit[store?"in_store":"not_in_store_or_unspecified"]++;
+ const inc=(obj,k)=>{obj[k]=(obj[k]||0)+1;};
+ const fields=[["invoice.addressLine",i.addressLine],["invoice.address",i.address],["summary.addressLine",s.addressLine],["summary.address",s.address]];
+ for(const [k,v] of fields)if(v!=null&&String(v).trim())inc(householdAudit.by_field_presence,k+":"+typeof v);
+ for(const [prefix,obj] of [["invoice",i],["summary",s]])for(const k of Object.keys(obj))if(/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(k)&&/address|city|state|postal|zip|store|location|fulfillment|delivery|pickup|shipping/i.test(k))inc(householdAudit.location_field_names,prefix+"."+k+":"+typeof obj[k]);
+ const strings=fields.filter(([,v])=>typeof v==="string").map(([,v])=>v);
+ const t=strings.some(v=>/\bTulsa\s*,?\s*(?:OK|Oklahoma)\b/i.test(v));
+ const r=strings.some(v=>/\bRexburg\s*,?\s*(?:ID|Idaho)\b/i.test(v));
+ const evidence=t&&r?"conflicting_city_state":t?"tulsa_city_state":r?"rexburg_city_state":strings.some(v=>/\b(?:Tulsa|Rexburg)\b/i.test(v))?"city_without_confirmed_state":strings.length?"other_address_text":"no_string_address";
+ inc(householdAudit.by_evidence,(store?"in_store/":"other/")+evidence);
 }
 function normalize(o){
  const i=o.invoice;if(!i||!Array.isArray(i.items))return {skip:"missing_invoice"};
@@ -160,13 +181,14 @@ try{
  const r=decode(await request("tools/call",{name:"export_orders",arguments:{provider:"WALMART_US",includeInvoices:true,limit:50,offset}}));
  const rows=records(r);
  if(!rows.length){if(offset===0)throw new Error("No recognized invoice records in export.");break;}
- for(const o of rows){stats.records++;const n=normalize(o);if(n.skip){stats.skipped[n.skip]=(stats.skipped[n.skip]??0)+1;continue;}if(seen.has(n.receipt.receipt_id)){stats.duplicateIds++;continue;}seen.add(n.receipt.receipt_id);receipts.push(n.receipt);stats.eligible++;stats.lines+=n.receipt.items.length;stats.linesWithProductId+=n.receipt.items.filter(p=>p.product_id).length;stats.excludedLines+=n.excluded;}
+ for(const o of rows){stats.records++;const n=normalize(o);if(n.skip){stats.skipped[n.skip]=(stats.skipped[n.skip]??0)+1;continue;}if(seen.has(n.receipt.receipt_id)){stats.duplicateIds++;continue;}seen.add(n.receipt.receipt_id);if(auditHouseholds)countAudit(o,n.receipt);receipts.push(n.receipt);stats.eligible++;stats.lines+=n.receipt.items.length;stats.linesWithProductId+=n.receipt.items.filter(p=>p.product_id).length;stats.excludedLines+=n.excluded;}
  console.log("Audited records:",stats.records);
  if(rows.length<50)break;
  }
  const households={tulsa:0,rexburg:0,unknown:0};
  for(const receipt of receipts)households[receipt.household]++;
  console.log("Household counts:",JSON.stringify(households));
+ if(auditHouseholds)console.log("Household audit:",JSON.stringify(householdAudit,null,2));
  console.log("Import readiness:",JSON.stringify(stats,null,2));
  if(!write){console.log("Preview complete. Nothing imported or saved.");}
  else {
