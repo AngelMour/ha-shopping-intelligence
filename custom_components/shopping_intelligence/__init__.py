@@ -72,6 +72,48 @@ async def async_setup_entry(hass, entry):
         }),
         supports_response=SupportsResponse.ONLY,
     )
+    async def record_sync(call):
+        try:
+            await hass.async_add_executor_job(
+                coordinator.store.record_sync, call.data["retailer"],
+                call.data["status"], dt_util.utcnow().isoformat()
+            )
+        except ValueError as exc:
+            raise HomeAssistantError("Invalid synchronization status") from exc
+        await coordinator.async_request_refresh()
+
+    async_register_admin_service(hass, DOMAIN, "record_sync", record_sync,
+        schema=vol.Schema({
+            vol.Required("retailer"): vol.In(RETAILERS),
+            vol.Required("status"): vol.In(("ok", "failed")),
+        }))
+
+    async def dismiss_recommendation(call):
+        data = call.data
+        today = dt_util.now().date().isoformat()
+        try:
+            await hass.async_add_executor_job(coordinator.store.dismiss,
+                data["household"], data["retailer"], data["product_key"],
+                data["last_purchase"].isoformat(), today, data["days"])
+        except ValueError as exc:
+            raise HomeAssistantError("Invalid recommendation dismissal") from exc
+        await coordinator.async_request_refresh()
+
+    async_register_admin_service(hass, DOMAIN, "dismiss_recommendation", dismiss_recommendation,
+        schema=vol.Schema({
+            vol.Required("household"): vol.In(("tulsa", "rexburg")),
+            vol.Required("retailer"): vol.In(RETAILERS),
+            vol.Required("product_key"): vol.All(str, vol.Length(min=1, max=128)),
+            vol.Required("last_purchase"): cv.date,
+            vol.Optional("days", default=7): vol.All(int, vol.Range(min=1, max=90)),
+        }))
+
+    async def restore_recommendations(call):
+        await hass.async_add_executor_job(coordinator.store.restore_dismissals, call.data["household"])
+        await coordinator.async_request_refresh()
+
+    async_register_admin_service(hass, DOMAIN, "restore_recommendations", restore_recommendations,
+        schema=vol.Schema({vol.Required("household"): vol.In(("tulsa", "rexburg"))}))
     return True
 
 async def async_unload_entry(hass, entry):
@@ -80,5 +122,8 @@ async def async_unload_entry(hass, entry):
         hass.services.async_remove(DOMAIN, "delete_receipt")
         hass.services.async_remove(DOMAIN, "lookup_receipt")
         hass.services.async_remove(DOMAIN, "get_recommendations")
+        hass.services.async_remove(DOMAIN, "record_sync")
+        hass.services.async_remove(DOMAIN, "dismiss_recommendation")
+        hass.services.async_remove(DOMAIN, "restore_recommendations")
         return True
     return False
