@@ -46,6 +46,9 @@ class PurchaseStore:
                 household TEXT NOT NULL, retailer TEXT NOT NULL, product_key TEXT NOT NULL,
                 last_purchase TEXT NOT NULL, until_date TEXT NOT NULL,
                 PRIMARY KEY (household, retailer, product_key, last_purchase))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS household_overrides (
+                retailer TEXT NOT NULL, receipt_id TEXT NOT NULL, household TEXT NOT NULL,
+                PRIMARY KEY (retailer, receipt_id))""")
             conn.commit()
         except Exception:
             conn.rollback()
@@ -86,6 +89,7 @@ class PurchaseStore:
         if len({line[2] for line in lines}) != len(lines):
             raise ValueError("Duplicate line identifier")
         with closing(self._connect()) as conn, conn:
+            # Keep the exporter-provided label as source evidence; overrides are separate.
             conn.execute("INSERT OR REPLACE INTO receipts (retailer, receipt_id, purchased, total_cents, household) VALUES (?, ?, ?, ?, ?)", (retailer, receipt_id, purchased, total, household))
             conn.execute("DELETE FROM items WHERE retailer=? AND receipt_id=?", (retailer, receipt_id))
             conn.executemany("INSERT INTO items (retailer, receipt_id, line_id, product, quantity, amount_cents, product_id, unit_price_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", lines)
@@ -96,6 +100,7 @@ class PurchaseStore:
             raise ValueError("Invalid receipt identifier")
         with closing(self._connect()) as conn, conn:
             conn.execute("DELETE FROM items WHERE retailer=? AND receipt_id=?", (retailer, receipt_id))
+            conn.execute("DELETE FROM household_overrides WHERE retailer=? AND receipt_id=?", (retailer, receipt_id))
             result = conn.execute("DELETE FROM receipts WHERE retailer=? AND receipt_id=?", (retailer, receipt_id))
             return result.rowcount == 1
 
@@ -109,6 +114,49 @@ class PurchaseStore:
                 (retailer, receipt_id.strip()),
             ).fetchone()
             return {"found": row is not None, "purchased": row[0] if row else None}
+
+    def household_review(self, limit=25, offset=0):
+        """List unassigned receipts and aggregate counts, without addresses or payment data."""
+        if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
+            raise ValueError("Invalid pagination")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN")
+            counts = dict(conn.execute("""
+                SELECT COALESCE(o.household,r.household), COUNT(*)
+                FROM receipts r LEFT JOIN household_overrides o USING (retailer, receipt_id)
+                GROUP BY COALESCE(o.household,r.household)
+            """))
+            rows = conn.execute("""
+                SELECT r.retailer,r.receipt_id,r.purchased,r.total_cents,r.household
+                FROM receipts r LEFT JOIN household_overrides o USING (retailer,receipt_id)
+                WHERE COALESCE(o.household,r.household)='unknown'
+                ORDER BY r.purchased DESC,r.retailer,r.receipt_id LIMIT ? OFFSET ?
+            """, (limit,offset)).fetchall()
+            return {"counts": {k: counts.get(k,0) for k in ("tulsa","rexburg","unknown")},
+                    "offset": offset, "limit": limit, "receipts": [
+                        {"retailer": r, "receipt_id": i, "purchased": d, "total_cents": t, "source_household": h}
+                        for r,i,d,t,h in rows]}
+
+    def set_household_override(self, retailer, receipt_id, household, expected_household):
+        """Set a reversible exact-receipt override; None restores exporter evidence."""
+        if retailer not in RETAILERS or not isinstance(receipt_id,str) or not receipt_id.strip():
+            raise ValueError("Invalid receipt identifier")
+        if household not in ("tulsa","rexburg","unknown",None) or expected_household not in ("tulsa","rexburg","unknown"):
+            raise ValueError("Invalid household")
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("""
+                SELECT r.household, COALESCE(o.household,r.household)
+                FROM receipts r LEFT JOIN household_overrides o USING (retailer,receipt_id)
+                WHERE r.retailer=? AND r.receipt_id=?
+            """, (retailer,receipt_id)).fetchone()
+            if row is None or row[1] != expected_household:
+                raise ValueError("Receipt missing or household changed; review again")
+            if household is None:
+                conn.execute("DELETE FROM household_overrides WHERE retailer=? AND receipt_id=?", (retailer,receipt_id))
+            else:
+                conn.execute("INSERT OR REPLACE INTO household_overrides VALUES (?,?,?)", (retailer,receipt_id,household))
+            return {"source_household":row[0], "effective_household":household if household is not None else row[0]}
 
     def record_sync(self, retailer, status, attempted):
         if retailer not in RETAILERS or status not in {"ok", "failed"}:
@@ -158,7 +206,8 @@ class PurchaseStore:
             rows = conn.execute("""
                 SELECT i.retailer, i.product_id, i.product, r.purchased, i.quantity
                 FROM items i JOIN receipts r USING (retailer, receipt_id)
-                WHERE r.household=? AND r.purchased BETWEEN ? AND ?
+                LEFT JOIN household_overrides o USING (retailer, receipt_id)
+                WHERE COALESCE(o.household,r.household)=? AND r.purchased BETWEEN ? AND ?
                 AND i.product_id <> ''
                 ORDER BY r.purchased, i.product
             """, (household, cutoff, today.isoformat())).fetchall()
