@@ -27,3 +27,19 @@ delete_receipt:
       required: true
       selector:
         boolean:
+lookup_receipt:
+  name: Look up exact receipt
+  description: Read-only administrator lookup by retailer and receipt ID. Returns presence and purchase date only.
+  fields:
+    retailer:
+      required: true
+      selector:
+        select:
+          options:
+            - walmart
+            - costco
+            - sams_club
+    receipt_id:
+      required: true
+      selector:
+        text:
