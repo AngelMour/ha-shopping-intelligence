@@ -21,6 +21,21 @@ class PurchaseStore:
             retailer TEXT NOT NULL, receipt_id TEXT NOT NULL, line_id TEXT NOT NULL,
             product TEXT NOT NULL, quantity TEXT NOT NULL, amount_cents INTEGER NOT NULL,
             PRIMARY KEY(retailer, receipt_id, line_id))""")
+        # Serialize schema migration across concurrent executor jobs.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for table, column, definition in (
+                ("receipts", "household", "TEXT NOT NULL DEFAULT 'unknown'"),
+                ("items", "product_id", "TEXT NOT NULL DEFAULT ''"),
+                ("items", "unit_price_cents", "INTEGER"),
+            ):
+                if column not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            conn.close()
+            raise
         return conn
 
     @staticmethod
@@ -39,6 +54,9 @@ class PurchaseStore:
             raise ValueError("Missing receipt identifier")
         purchased = date.fromisoformat(receipt["purchased"]).isoformat()
         total = self._cents(receipt["total"])
+        household = receipt.get("household", "unknown")
+        if household not in {"tulsa", "rexburg", "unknown"}:
+            raise ValueError("Invalid household label")
         lines = []
         for line in receipt["items"]:
             line_id = str(line["line_id"]).strip()
@@ -46,13 +64,16 @@ class PurchaseStore:
             quantity = Decimal(str(line["quantity"]))
             if not line_id or not product or not quantity.is_finite() or quantity <= 0:
                 raise ValueError("Invalid receipt line")
-            lines.append((retailer, receipt_id, line_id, product, str(quantity), self._cents(line["amount"])))
+            product_id = str(line.get("product_id") or "").strip()
+            unit_price = line.get("unit_price")
+            unit_cents = self._cents(unit_price) if unit_price is not None else None
+            lines.append((retailer, receipt_id, line_id, product, str(quantity), self._cents(line["amount"]), product_id, unit_cents))
         if len({line[2] for line in lines}) != len(lines):
             raise ValueError("Duplicate line identifier")
         with closing(self._connect()) as conn, conn:
-            conn.execute("INSERT OR REPLACE INTO receipts VALUES (?, ?, ?, ?)", (retailer, receipt_id, purchased, total))
+            conn.execute("INSERT OR REPLACE INTO receipts (retailer, receipt_id, purchased, total_cents, household) VALUES (?, ?, ?, ?, ?)", (retailer, receipt_id, purchased, total, household))
             conn.execute("DELETE FROM items WHERE retailer=? AND receipt_id=?", (retailer, receipt_id))
-            conn.executemany("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?)", lines)
+            conn.executemany("INSERT INTO items (retailer, receipt_id, line_id, product, quantity, amount_cents, product_id, unit_price_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", lines)
 
     def delete_receipt(self, retailer: str, receipt_id: str):
         """Remove exactly one receipt and its lines in one transaction."""
@@ -69,6 +90,6 @@ class PurchaseStore:
             return {
                 "monthly_cents": {r: counts.get(r, 0) for r in sorted(RETAILERS)},
                 "receipt_count": conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0],
-                "products_tracked": conn.execute("SELECT COUNT(DISTINCT lower(trim(product))) FROM items").fetchone()[0],
+                "products_tracked": conn.execute("SELECT COUNT(*) FROM (SELECT DISTINCT retailer, CASE WHEN product_id <> '' THEN 'id:' || product_id ELSE 'name:' || lower(trim(product)) END FROM items)").fetchone()[0],
                 "last_purchase": conn.execute("SELECT MAX(purchased) FROM receipts").fetchone()[0],
             }
