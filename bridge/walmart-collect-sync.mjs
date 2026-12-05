@@ -39,7 +39,17 @@ const pending=new Map();let seq=0;
 const rl=readline.createInterface({input:child.stdout});
 rl.on("line",line=>{try{const m=JSON.parse(line);const p=pending.get(m.id);if(p){pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(new Error("MCP request rejected")):p.resolve(m.result);}}catch{}});
 child.on("error",()=>{for(const p of pending.values()){clearTimeout(p.timer);p.reject(new Error("Helper startup failed"));}pending.clear();});
-function request(method,params){return new Promise((resolve,reject)=>{const id=++seq;const timer=setTimeout(()=>{pending.delete(id);reject(new Error("MCP timeout: "+method));},60000);pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");});}
+function request(method,params){
+ const label=method==="tools/call"?params.name:method;
+ const id=++seq;
+ const timeout=label==="get_status"?5000:60000;
+ console.log(new Date().toISOString(),"MCP start:",label,"request",id);
+ return new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>{pending.delete(id);reject(new Error("MCP timeout: "+label+" request "+id));},timeout);
+   pending.set(id,{resolve:r=>{console.log(new Date().toISOString(),"MCP complete:",label,"request",id);resolve(r);},reject:e=>reject(new Error(label+": "+e.message)),timer});
+   child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");
+ });
+}
 function decode(r){if(r.isError)throw new Error("Tool reported error; check extension connection.");if(r.structuredContent)return r.structuredContent;for(const x of r.content??[]){if(x.type==="text"){try{return JSON.parse(x.text);}catch{}}}throw new Error("No structured JSON result.");}
 
 // Audit only: no receipt values printed, no writes.
@@ -77,7 +87,8 @@ try{
  child.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
  console.log("Waiting for Chrome extension (up to 90 seconds). Keep Chrome open.");
  let connected=false;
- for(let i=0;i<45;i++){
+ const connectDeadline=Date.now()+90000;
+ for(;Date.now()<connectDeadline;){
    try{
      const status=decode(await request("tools/call",{name:"get_status",arguments:{}}));
      if(status.connected===true){connected=true;break;}
@@ -85,7 +96,7 @@ try{
    await new Promise(resolve=>setTimeout(resolve,2000));
  }
  if(!connected)throw new Error("Extension did not connect. Open its settings and verify AI access, port 8924 and pairing token.");
- console.log("Extension connected.");
+ console.log(new Date().toISOString(),"Extension connected.");
  if(collect){
    const call=async(name,args={})=>decode(await request("tools/call",{name,arguments:args}));
    const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -167,6 +178,7 @@ try{
  let count=0;
  for(const receipt of selected){await send(receipt);checkpoint.entries[digest(receipt.receipt_id)]=digest(receipt);checkpoint.save();count++;console.log("Accepted by Home Assistant:",count,"/",selected.length);}
  console.log("Import complete:",count,"receipts. Household labels applied from explicit address evidence.");
+ console.log(new Date().toISOString(),"Workflow completed successfully.");
  }
 }catch(e){console.error("Import stopped:",e.message);process.exitCode=1;}
-finally{rl.close();child.stdin.end();child.kill();}
+finally{for(const p of pending.values())clearTimeout(p.timer);pending.clear();rl.close();child.stdin.end();child.kill();}
