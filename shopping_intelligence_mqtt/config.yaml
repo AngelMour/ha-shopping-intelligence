@@ -1,5 +1,5 @@
 name: Shopping Intelligence MQTT (Preview)
-version: "0.1.0-alpha.2"
+version: "0.1.0-alpha.3"
 slug: shopping_intelligence_mqtt
 description: Dedicated TLS report broker; disabled until provisioned.
 url: https://github.com/AngelMour/ha-shopping-intelligence
