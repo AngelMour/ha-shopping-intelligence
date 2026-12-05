@@ -97,7 +97,7 @@ async def async_setup_entry(hass, entry):
                 data["last_purchase"].isoformat(), today, data["days"])
         except ValueError as exc:
             raise HomeAssistantError("Invalid recommendation dismissal") from exc
-        await coordinator.async_request_refresh()
+        await coordinator.async_refresh()
 
     async_register_admin_service(hass, DOMAIN, "dismiss_recommendation", dismiss_recommendation,
         schema=vol.Schema({
@@ -110,7 +110,7 @@ async def async_setup_entry(hass, entry):
 
     async def restore_recommendations(call):
         await hass.async_add_executor_job(coordinator.store.restore_dismissals, call.data["household"])
-        await coordinator.async_request_refresh()
+        await coordinator.async_refresh()
 
     async_register_admin_service(hass, DOMAIN, "restore_recommendations", restore_recommendations,
         schema=vol.Schema({vol.Required("household"): vol.In(("tulsa", "rexburg"))}))
