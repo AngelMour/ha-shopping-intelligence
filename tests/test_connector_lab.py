@@ -115,3 +115,52 @@ class WalmartAdapterTests(unittest.TestCase):
         a=self.adapter()
         a.disconnect(self.account)
         self.assertEqual(synchronize(self.account,a,MemorySink(),MemoryCheckpoints()).outcome,Outcome.RECONNECT_REQUIRED)
+
+from tempfile import TemporaryDirectory
+from connector_lab.state_store import StateStore
+
+class StateStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store=StateStore(self.tmp.name)
+        self.account=self.store.add_account("walmart","tulsa","Test account")
+    def test_restart_persists_account_and_checkpoint(self):
+        self.store.put(self.account,"fixture-id","a"*64)
+        reopened=StateStore(self.tmp.name)
+        self.assertEqual(reopened.get(self.account,"fixture-id"),"a"*64)
+        self.assertEqual(reopened.list_accounts()[0]["label"],"Test account")
+        self.assertEqual(reopened.list_accounts()[0]["enabled"],0)
+    def test_account_isolation(self):
+        other=self.store.add_account("walmart","rexburg","Second")
+        self.store.put(self.account,"fixture-id","a"*64)
+        self.assertIsNone(self.store.get(other,"fixture-id"))
+    def test_partial_does_not_replace_success(self):
+        self.store.record_attempt(self.account)
+        self.store.record_result(self.account,Outcome.COMPLETE)
+        first=self.store.list_accounts()[0]["last_success"]
+        self.store.record_attempt(self.account)
+        self.store.record_result(self.account,Outcome.PARTIAL)
+        row=self.store.list_accounts()[0]
+        self.assertEqual(row["last_success"],first)
+        self.assertEqual(row["outcome"],"partial")
+    def test_removal_cascades_checkpoints(self):
+        self.store.put(self.account,"fixture-id","b"*64)
+        self.store.remove_account(self.account)
+        self.assertEqual(self.store.list_accounts(),[])
+        with self.store._db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM checkpoints").fetchone()[0],0)
+    def test_disabled_by_default_and_toggle(self):
+        self.assertEqual(self.store.list_accounts()[0]["enabled"],0)
+        self.store.set_enabled(self.account,True)
+        self.assertEqual(StateStore(self.tmp.name).list_accounts()[0]["enabled"],1)
+    def test_reject_unknown_account(self):
+        with self.assertRaises(ValueError):
+            self.store.put(Account("walmart","missing","tulsa"),"id","c"*64)
+    def test_no_success_on_initial_failure(self):
+        self.store.record_attempt(self.account)
+        self.store.record_result(self.account,Outcome.RECONNECT_REQUIRED)
+        self.assertIsNone(self.store.list_accounts()[0]["last_success"])
+    def test_reject_result_without_attempt(self):
+        with self.assertRaises(ValueError):
+            self.store.record_result(self.account,Outcome.COMPLETE)
