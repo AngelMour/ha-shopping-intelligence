@@ -27,7 +27,7 @@ class WalmartTransport:
         env = {k:v for k,v in os.environ.items() if k.upper() in keys}
         env["WALMART_INVOICE_MCP_TOKEN"] = token
         self.proc = subprocess.Popen(
-            ["cmd.exe","/d","/s","/c",f'""{path}" --port 8924"'],
+            f'cmd.exe /d /s /c ""{path}" --port 8924"',
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding="utf-8", env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         self.messages = queue.Queue(maxsize=32)
@@ -67,14 +67,14 @@ class WalmartTransport:
         except queue.Empty:
             raise TimeoutError("Exporter request timed out") from None
         if not msg or msg.get("id")!=self.seq or "error" in msg:
-            raise RuntimeError("Exporter response failed")
+            raise RuntimeError("Exporter response failed: "+method+"; "+("process exited or stdout closed" if not msg else "unexpected response ID" if msg.get("id")!=self.seq else "JSON-RPC error"))
         return msg["result"]
     def _call(self,name,args,timeout=60):
         if name not in {"get_status","export_orders"}:
             raise ValueError("Read-only transport")
         result=self._request("tools/call",{"name":name,"arguments":args},timeout)
         if result.get("isError"):
-            raise RuntimeError("Exporter rejected request")
+            raise RuntimeError("Exporter rejected request: "+name)
         if "structuredContent" in result:
             return result["structuredContent"]
         for part in result.get("content",[]):
