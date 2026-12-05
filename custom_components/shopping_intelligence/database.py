@@ -111,19 +111,21 @@ class PurchaseStore:
         cutoff = (today - timedelta(days=365)).isoformat()
         with closing(sqlite3.connect(Path(self.path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as conn:
             rows = conn.execute("""
-                SELECT i.retailer, i.product_id, i.product, r.purchased
+                SELECT i.retailer, i.product_id, i.product, r.purchased, i.quantity
                 FROM items i JOIN receipts r USING (retailer, receipt_id)
                 WHERE r.household=? AND r.purchased BETWEEN ? AND ?
                 AND i.product_id <> ''
                 ORDER BY r.purchased, i.product
             """, (household, cutoff, today.isoformat())).fetchall()
         groups = {}
-        for retailer, product_id, name, purchased in rows:
+        for retailer, product_id, name, purchased, quantity in rows:
             family = PRODUCT_GROUPS.get((retailer, product_id))
             key = (retailer, family or product_id)
-            group = groups.setdefault(key, {"dates": set(), "name": name, "ids": set(), "family": family})
+            group = groups.setdefault(key, {"dates": set(), "name": name, "ids": set(), "family": family, "quantities": {}})
             group["dates"].add(date.fromisoformat(purchased))
             group["ids"].add(product_id)
+            day = date.fromisoformat(purchased)
+            group["quantities"][day] = group["quantities"].get(day, Decimal(0)) + Decimal(quantity)
             group["name"] = GROUP_NAMES[family] if family else name
         results = []
         for (retailer, product_id), group in groups.items():
@@ -144,17 +146,23 @@ class PurchaseStore:
             remaining = (due-today).days
             if remaining > 7:
                 continue
+            quantities = group["quantities"]
+            typical_quantity = None if group["family"] else float(median(quantities.values()))
+            last_quantity = None if group["family"] else float(quantities[dates[-1]])
             results.append({
                 "retailer": retailer, "product_id": product_id if not group["family"] else None,
                 "product_group": group["family"], "source_product_ids": sorted(group["ids"]), "product": group["name"],
                 "purchase_days": len(dates), "median_interval_days": cycle,
+                "typical_purchase_quantity": typical_quantity, "last_purchase_quantity": last_quantity,
                 "last_purchase": dates[-1].isoformat(), "expected_date": due.isoformat(),
                 "days_until_expected": remaining,
                 "status": "review" if remaining < -min(14, cycle) else "overdue" if remaining < 0 else "due_today" if remaining == 0 else "upcoming",
                 "confidence": "higher" if len(dates) >= 6 and variability <= 0.25 else "moderate",
             })
         results.sort(key=lambda x: (x["status"] == "review", x["confidence"] != "higher", x["days_until_expected"], -x["purchase_days"], x["product"]))
-        return {"household": household, "as_of": today.isoformat(), "candidate_count": len(results), "recommendations": results[:limit]}
+        return {"household": household, "as_of": today.isoformat(), "candidate_count": len(results),
+                "counts": {status: sum(r["status"] == status for r in results) for status in ("overdue", "due_today", "upcoming", "review")},
+                "recommendations": results[:limit]}
 
     def summary(self, month: str):
         with closing(self._connect()) as conn:
