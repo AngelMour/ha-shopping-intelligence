@@ -60,6 +60,8 @@ class HouseholdReviewView(HomeAssistantView):
                     raise ValueError()
                 result = await hass.async_add_executor_job(
                     coordinator.store.household_review, data["limit"], data["offset"], data["household"], data.get("filters"), data.get("include_suggestions",False))
+            elif operation == "calibration" and set(data) == {"operation"}:
+                result = await hass.async_add_executor_job(coordinator.store.household_calibration)
             elif operation == "suggestions" and set(data) == {"operation", "limit", "offset"}:
                 result = await hass.async_add_executor_job(
                     coordinator.store.household_suggestions, data["limit"], data["offset"])
