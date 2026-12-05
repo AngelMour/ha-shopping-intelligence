@@ -15,8 +15,8 @@ mosquitto_passwd -b "$dir/passwords" exporter_b fixture-b-only
 mosquitto_passwd -b "$dir/passwords" companion fixture-companion-only
 chmod 644 "$dir"/{passwords,server.key,server.crt,acl,mosquitto.conf,ca.crt}
 chmod 755 "$dir"
-docker run --rm -d --name "$name" -p 127.0.0.1::8883 -v "$dir:/lab:ro" eclipse-mosquitto:2 mosquitto -c /lab/mosquitto.conf
+docker run -d --name "$name" -p 127.0.0.1::8883 -v "$dir:/lab:ro" eclipse-mosquitto:2 mosquitto -c /lab/mosquitto.conf
 port=$(docker port "$name" 8883/tcp | head -1 | sed 's/.*://')
 python mqtt_lab/test_permissions.py "$port" "$dir/ca.crt"
 
-python mqtt_lab/test_end_to_end.py "$port" "$dir/ca.crt"
+python mqtt_lab/test_end_to_end.py "$port" "$dir/ca.crt" "$name"
