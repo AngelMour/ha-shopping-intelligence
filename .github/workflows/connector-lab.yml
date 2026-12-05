@@ -4,11 +4,13 @@ on:
     paths:
       - 'connector_lab/**'
       - 'tests/test_connector_lab.py'
+      - 'tests/test_costco_saved_export.py'
       - '.github/workflows/connector-lab.yml'
   pull_request:
     paths:
       - 'connector_lab/**'
       - 'tests/test_connector_lab.py'
+      - 'tests/test_costco_saved_export.py'
       - '.github/workflows/connector-lab.yml'
   workflow_dispatch:
 permissions:
@@ -23,3 +25,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -p test_connector_lab.py -v
+      - run: python -m unittest discover -s tests -p test_costco_saved_export.py -v
