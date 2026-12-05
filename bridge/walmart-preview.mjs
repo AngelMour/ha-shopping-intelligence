@@ -14,6 +14,17 @@ function shape(x,depth=0){if(depth>=6)return typeof x;if(Array.isArray(x))return
 try{
  await request("initialize",{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"shopping-intelligence-preview",version:"0.1.0"}});
  child.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
+ console.log("Waiting for Chrome extension (up to 90 seconds). Keep Chrome open.");
+ let connected=false;
+ for(let i=0;i<45;i++){
+   try{
+     const status=decode(await request("tools/call",{name:"get_status",arguments:{}}));
+     if(status.connected===true){connected=true;break;}
+   }catch{}
+   await new Promise(resolve=>setTimeout(resolve,2000));
+ }
+ if(!connected)throw new Error("Extension did not connect. Open its settings and verify AI access, port 8924 and pairing token.");
+ console.log("Extension connected.");
  const listed=await request("tools/list",{});
  const tool=listed.tools.find(t=>t.name==="export_orders");
  if(!tool)throw new Error("export_orders unavailable");
@@ -23,6 +34,7 @@ try{
  if(props.provider)args.provider="WALMART_US";
  if(props.limit)args.limit=1;else if(props.pageSize)args.pageSize=1;else throw new Error("No verified page-size argument; stopping.");
  if(props.offset)args.offset=0;
+ if(props.includeInvoices)args.includeInvoices=true;
  if(props.page&&tool.inputSchema.required?.includes("page"))args.page=1;
  const result=decode(await request("tools/call",{name:"export_orders",arguments:args}));
  console.log("Redacted response structure:",JSON.stringify(shape(result),null,2));
