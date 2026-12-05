@@ -1,5 +1,5 @@
 name: Shopping Companion
-version: "0.3.0-alpha.12"
+version: "0.3.0-alpha.13"
 slug: shopping_intelligence_companion
 description: Isolated local retailer account management preview; no live collection.
 url: https://github.com/AngelMour/ha-shopping-intelligence
