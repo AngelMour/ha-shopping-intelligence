@@ -65,6 +65,8 @@ try {
   $node=(Get-Content (Join-Path $dir 'node-path.txt') -Raw).Trim()
   if (!(Test-Path $script)) { throw 'Collection script missing' }
   $p=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --collect --changed') -RedirectStandardOutput $log -RedirectStandardError $errLog -WindowStyle Hidden -PassThru
+  # Acquire and retain the process handle before polling or waiting.
+  $processHandle=$p.Handle
   $deadline=[DateTime]::UtcNow.AddSeconds(30)
   $ready=$false
   while (!$p.HasExited -and [DateTime]::UtcNow -lt $deadline) {
@@ -89,8 +91,15 @@ try {
     } catch { Note 'Chrome wake-up launch failed; checking existing connection.' }
   } else { Note 'Relay readiness not verified; no automatic Chrome launch.' }
   $p.WaitForExit()
-  $code=$p.ExitCode
+  $actualExitCode=$p.ExitCode
+  if ($null -eq $actualExitCode) {
+    Note 'Node exit code unavailable; refusing to report success.'
+    $code=1
+  } else {
+    $code=[int]$actualExitCode
+  }
   Note ("Node exit code: "+$code)
+  $p.Dispose()
 } catch {
   Note 'Launcher failed before completion (check relay port, script and Windows permissions).'
   $code=1
