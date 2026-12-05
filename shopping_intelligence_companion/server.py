@@ -37,7 +37,7 @@ def format_stamp(value):
         zone=timezone.utc
     return datetime.fromtimestamp(value,zone).strftime("%b %d, %Y · %I:%M %p %Z")
 
-def transport_status(user,account):
+def transport_status(user,account,latest=None):
     # Show connection state only for the bound account and owner.
     subscriber=MQTT_SUBSCRIBER
     if subscriber is None:
@@ -45,7 +45,9 @@ def transport_status(user,account):
     owner=sha256(user.encode()).hexdigest()
     if getattr(subscriber,"owner",None)!=owner or account.account_key not in subscriber.receiver.bindings:
         return "Automatic transport is not enabled for this account."
-    return "MQTT connected · awaiting signed reports." if subscriber.ready.is_set() else "MQTT disconnected · reconnecting."
+    if not subscriber.ready.is_set():
+        return "MQTT disconnected · reconnecting."
+    return "MQTT connected · signed report on record." if latest else "MQTT connected · awaiting signed reports."
 
 def page(rows,user,pairing=None):
     token=csrf(user)
@@ -54,6 +56,7 @@ def page(rows,user,pairing=None):
         label=escape(row["label"])
         retailer=escape(RETAILERS.get(row["retailer"],row["retailer"]))
         household=escape(HOUSEHOLDS.get(row["household"],row["household"]))
+        transport = ""
         setup = """<details><summary>Connection setup</summary><ol><li><a href="https://www.walmart.com/orders" target="_blank" rel="noopener noreferrer">Open Walmart purchase history</a> and sign in on Walmart\'s own website.</li><li>Verify the correct retailer account and complete any security prompts yourself.</li><li>Use your existing local invoice exporter to save receipts, subject to Walmart access requirements.</li></ol><p>Opening Walmart does not authorize this app. No browser session or password is shared. Automatic connection verification is not yet available.</p></details>""" if row["retailer"] == "walmart" else "<p>Connection setup is not available for this retailer yet.</p>"
         if pairing is not None and row["retailer"] == "walmart":
             account=Account(row["retailer"],row["account_key"],row["household"])
@@ -76,7 +79,8 @@ def page(rows,user,pairing=None):
                     setup+=f'<p>Copy the companion password and CA certificate from the private MQTT setup interface. Do not use retailer credentials.</p><form method="post" action="./">{common}<label>Dedicated companion password<input type="password" name="mqtt_password" maxlength="128" required autocomplete="new-password"></label><label>CA certificate<textarea name="mqtt_ca" maxlength="4096" required autocomplete="off"></textarea></label><button name="action" value="mqtt_import">Store MQTT credentials</button></form>'
                 setup+='</details>'
                 latest=pairing.latest_report(account)
-                setup+='<details><summary>Exporter reports (manual preview)</summary>'
+                transport = f'<p>{escape(transport_status(user,account,latest))}</p>'
+                setup+='<details><summary>Exporter reports</summary>'
                 if latest:
                     report=latest["report"]
                     received=format_stamp(latest["received"])
@@ -84,9 +88,9 @@ def page(rows,user,pairing=None):
                     setup+=f'<p>Last signed report: {received}</p><p>Reported outcome: {outcome}</p><p>Discovered: {report["discovered"]} · Accepted by exporter: {report["accepted"]} · Unchanged: {report["unchanged"]} · Failed: {report["failed"]}</p>'
                 else:
                     setup+='<p>No signed reports received.</p>'
-                setup+=f'<p>Exporter-reported counts are not proof of Home Assistant receipt acceptance. {escape(transport_status(user,account))}</p><form method="post" action="./">{common}<label>Report JSON<textarea name="payload" maxlength="2048" required autocomplete="off"></textarea></label><label>Report signature<input name="signature" maxlength="64" required autocomplete="off"></label><button name="action" value="report_submit">Verify report</button></form></details>'
+                setup+=f'<p>Exporter-reported counts are not proof of Home Assistant receipt acceptance. {escape(transport_status(user,account,latest))}</p><form method="post" action="./">{common}<label>Report JSON<textarea name="payload" maxlength="2048" required autocomplete="off"></textarea></label><label>Report signature<input name="signature" maxlength="64" required autocomplete="off"></label><button name="action" value="report_submit">Verify report</button></form></details>'
         cards.append(f"""<article><div><strong>{label}</strong><p>{retailer} · {household}</p>
-        <p>Not connected · No collection configured</p>{setup}</div>
+        <p>Retailer: Not connected · Automatic collection not configured</p>{transport}{setup}</div>
         <form method="post" action="./">
         <input type="hidden" name="csrf" value="{token}">
         <input type="hidden" name="action" value="remove">

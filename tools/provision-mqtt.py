@@ -46,7 +46,7 @@ def provision(destination, hostname, account_key):
     except BaseException:
         password_file.unlink(missing_ok=True)
         raise
-    (broker/"acl").write_text("user exporter_"+account_key+"\ntopic write shopping-intelligence/v1/"+account_key+"/report\nuser companion\ntopic read shopping-intelligence/v1/"+account_key+"/report\n")
+    (broker/"acl").write_text("user exporter_"+account_key+"\ntopic write shopping-intelligence/v1/"+account_key+"/report\ntopic read shopping-intelligence/v1/"+account_key+"/ack\nuser companion\ntopic read shopping-intelligence/v1/"+account_key+"/report\ntopic write shopping-intelligence/v1/"+account_key+"/ack\n")
     for name,password in users.items():
         (private/(name+".json")).write_text(json.dumps({"username":name,"password":password}))
     for path in root.rglob("*"):

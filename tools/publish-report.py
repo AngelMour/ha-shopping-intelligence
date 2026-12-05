@@ -3,6 +3,7 @@
 Broker acceptance is not companion acceptance. No retailer or HA admin credentials.
 """
 import getpass
+import hashlib
 import json
 import re
 import sys
@@ -14,7 +15,7 @@ import ctypes
 from ctypes import wintypes
 import paho.mqtt.client as mqtt
 
-def publish_report(host, port, ca, username, password, account_key, payload, signature):
+def publish_report(host, port, ca, username, password, account_key, payload, signature, *, require_companion_ack=False):
     if not re.fullmatch(r"[0-9a-f]{32}",account_key):
         raise ValueError("Invalid account key")
     if not isinstance(payload,str) or len(payload)>2048 or not re.fullmatch(r"[0-9a-f]{64}",signature):
@@ -26,20 +27,35 @@ def publish_report(host, port, ca, username, password, account_key, payload, sig
         raise ValueError("Dedicated MQTT credentials required")
     connected, acknowledged=threading.Event(),threading.Event()
     connect_reason, publish_reason=[],[]
+    subscribed, accepted=threading.Event(),threading.Event()
+    subscription_reason=[]
+    ack_topic='shopping-intelligence/v1/'+account_key+'/ack'
+    expected=hashlib.sha256(raw).hexdigest().encode('ascii')
     client=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,protocol=mqtt.MQTTv5,reconnect_on_failure=False)
     client.username_pw_set(username,password)
     client.tls_set(ca_certs=ca)
     client.connect_timeout=10
     client.on_connect=lambda _c,_u,_f,reason,_p:(connect_reason.append(reason),connected.set())
     client.on_publish=lambda _c,_u,_m,reason,_p:(publish_reason.append(reason),acknowledged.set())
+    client.on_subscribe=lambda _c,_u,_m,reasons,_p:(subscription_reason.extend(reasons),subscribed.set())
+    def on_message(_c,_u,message):
+        if message.topic==ack_topic and not message.retain and message.payload==expected:
+            accepted.set()
+    client.on_message=on_message
     try:
         client.connect(host,port,keepalive=15)
         client.loop_start()
         if not connected.wait(10) or connect_reason[0].is_failure:
             raise RuntimeError("Broker connection rejected or timed out")
+        if require_companion_ack:
+            client.subscribe(ack_topic,qos=1)
+            if not subscribed.wait(10) or not subscription_reason or any(r.is_failure for r in subscription_reason):
+                raise RuntimeError('Companion acknowledgment subscription rejected or timed out')
         result=client.publish("shopping-intelligence/v1/"+account_key+"/report",raw,qos=1,retain=False)
         if result.rc!=mqtt.MQTT_ERR_SUCCESS or not acknowledged.wait(10) or publish_reason[0].is_failure:
             raise RuntimeError("Report publication rejected or timed out")
+        if require_companion_ack and not accepted.wait(15):
+            raise RuntimeError('Broker acknowledged report; Companion acceptance unconfirmed')
     finally:
         client.disconnect()
         client.loop_stop()
@@ -84,6 +100,7 @@ def main():
     parser.add_argument("--username",required=True)
     parser.add_argument("--account-key",required=True)
     parser.add_argument("--stored-password",action="store_true",help="Use Windows CurrentUser DPAPI credential")
+    parser.add_argument("--require-companion-ack",action="store_true")
     args=parser.parse_args()
     try:
         raw=sys.stdin.buffer.read(4097)
@@ -95,8 +112,8 @@ def main():
         password=windows_password(args.account_key) if args.stored_password else getpass.getpass("Dedicated MQTT password: ")
         if args.stored_password and args.username!="exporter_"+args.account_key:
             raise ValueError("Stored password requires matching dedicated exporter identity")
-        publish_report(args.host,args.port,args.ca,args.username,password,args.account_key,*lines)
-        print("Broker acknowledged report; companion acceptance not yet confirmed.")
+        publish_report(args.host,args.port,args.ca,args.username,password,args.account_key,*lines,require_companion_ack=args.require_companion_ack)
+        print("Companion accepted signed report (not receipt import confirmation)." if args.require_companion_ack else "Broker acknowledged report; companion acceptance not yet confirmed.")
         return 0
     except (ValueError,RuntimeError,OSError) as exc:
         print("Publication failed: "+type(exc).__name__,file=sys.stderr)

@@ -39,6 +39,37 @@ jobs:
           echo "$output" | grep -F 'Broker not provisioned'
       - run: sudo apt-get update && sudo apt-get install -y mosquitto openssl
       - run: python3 tools/test_provision_mqtt.py
+      - name: Verify legacy ACL migration and ownership on actual broker startup
+        run: |
+          set -eu
+          dir=$(mktemp -d)
+          trap 'docker logs si-migration-test 2>&1 || true; docker rm -f si-migration-test >/dev/null 2>&1 || true; sudo rm -rf "$dir"' EXIT
+          # Match the Supervisor data mount: service user can traverse /data.
+          chmod 755 "$dir"
+          key=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          python3 tools/provision-mqtt.py --destination "$dir/provisioned" --hostname localhost --account-key "$key"
+          printf 'user exporter_%s\ntopic write shopping-intelligence/v1/%s/report\nuser companion\ntopic read shopping-intelligence/v1/%s/report\n' "$key" "$key" "$key" > "$dir/provisioned/broker/acl"
+          printf '{"mode":"broker"}' > "$dir/options.json"
+          sudo sha256sum "$dir/provisioned/broker/passwords" "$dir/provisioned/broker/server.crt" "$dir/provisioned/broker/server.key" > "$dir/before"
+          docker run -d --name si-migration-test -v "$dir:/data" si-mqtt-package:test
+          for i in $(seq 1 20); do
+            if docker exec si-migration-test python3 -c 'import socket; s=socket.create_connection(("127.0.0.1",8883),1); s.close()'; then break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' si-migration-test)" != true ]; then exit 1; fi
+            sleep 1
+          done
+          docker exec si-migration-test python3 -c 'import socket; s=socket.create_connection(("127.0.0.1",8883),1); s.close()'
+          sudo sha256sum -c "$dir/before"
+          sudo grep -Fx "topic read shopping-intelligence/v1/$key/ack" "$dir/provisioned/broker/acl"
+          sudo grep -Fx "topic write shopping-intelligence/v1/$key/ack" "$dir/provisioned/broker/acl"
+          docker exec si-migration-test sh -c 'test "$(stat -c %U /data/provisioned/broker/acl)" = mosquitto && test "$(stat -c %U /data/provisioned/broker/passwords)" = mosquitto'
+          docker restart si-migration-test
+          sleep 2
+          docker exec si-migration-test python3 -c 'import socket; s=socket.create_connection(("127.0.0.1",8883),1); s.close()'
+          sudo sha256sum -c "$dir/before"
+          docker rm -f si-migration-test
+          printf 'unexpected policy\n' | sudo tee "$dir/provisioned/broker/acl" >/dev/null
+          if docker run --rm -v "$dir:/data" si-mqtt-package:test; then exit 1; fi
+          sudo grep -Fx 'unexpected policy' "$dir/provisioned/broker/acl"
   windows-credentials:
     runs-on: windows-latest
     timeout-minutes: 8

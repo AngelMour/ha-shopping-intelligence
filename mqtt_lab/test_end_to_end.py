@@ -52,13 +52,19 @@ with tempfile.TemporaryDirectory() as folder:
             return payload,signature
         def send(payload,signature,expected):
             received.clear()
-            publisher.publish_report("localhost",port,ca,"exporter_a","fixture-a-only",key,payload,signature)
+            publisher.publish_report("localhost",port,ca,"exporter_a","fixture-a-only",key,payload,signature,require_companion_ack=expected)
             assert received.wait(5),"Report not delivered"
             assert results[-1] is expected,results
         payload,signature=signed(1)
         send(payload,signature,True)
         assert Pairing(store).latest_report(account)["report"]["sequence"]==1
         send(payload,signature,False)
+        try:
+            publisher.publish_report("localhost",port,ca,"exporter_a","fixture-a-only",key,payload,signature,require_companion_ack=True)
+        except RuntimeError as exc:
+            assert "acceptance unconfirmed" in str(exc),str(exc)
+        else:
+            raise AssertionError("Replay incorrectly acknowledged")
         payload2,sig2=signed(2)
         send(payload2,"0"*64,False)
         assert Pairing(store).latest_report(account)["report"]["sequence"]==1
