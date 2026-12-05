@@ -16,6 +16,7 @@ import threading
 from transport_config import build_subscriber, save_credentials
 from connector_lab.contracts import Account
 from pairing import Pairing
+from household_review import ReviewClient, ReviewError, review_page, assign
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from connector_lab.state_store import StateStore
@@ -25,6 +26,7 @@ DATA = Path("/data/companion-preview")
 KEY = token_bytes(32)
 MQTT_SUBSCRIBER = None
 MQTT_CONFIG_ERROR = False
+REVIEW = ReviewClient({})
 BRAND = b64encode(Path(__file__).with_name("icon.png").read_bytes()).decode("ascii")
 RETAILERS = {"walmart":"Walmart","costco":"Costco","sams_club":"Sam's Club"}
 HOUSEHOLDS = {"unknown":"Unassigned","tulsa":"Tulsa","rexburg":"Rexburg"}
@@ -204,6 +206,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         user=self.identity()
         if user is None:return
+        if self.path.split("?")[0]=="/review":
+            if not REVIEW.allowed(user):
+                return self.send_page(403,"Receipt review is disabled or access is denied.")
+            try:
+                params=parse_qs(self.path.partition("?")[2],max_num_fields=2)
+                if any(len(v)!=1 for v in params.values()) or set(params)-{"household","offset"}:
+                    raise ValueError()
+                household=params.get("household",["unknown"])[0]
+                offset=int(params.get("offset",["0"])[0])
+                return self.send_page(200,review_page(REVIEW,user,csrf(user),household,offset))
+            except (ReviewError,ValueError,KeyError,TypeError):
+                return self.send_page(503,'Receipt review unavailable. <a href="./">Return to accounts</a>')
         if self.path=="/health":
             body=json.dumps(health_snapshot(user),separators=(",",":")).encode("utf-8")
             self.send_response(200)
@@ -217,12 +231,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.split("?")[0]!="/":
             return self.send_page(404,"Not found")
         store=self.store(user)
-        self.send_page(200,page(store.list_accounts(),user,Pairing(store)))
+        body=page(store.list_accounts(),user,Pairing(store))
+        if REVIEW.allowed(user):
+            body=body.replace("<h2>Retailer accounts</h2>", '<section><h2>Household review</h2><a href="./review">Review and correct receipt assignments</a></section><h2>Retailer accounts</h2>')
+        self.send_page(200,body)
     def do_POST(self):
         user=self.identity()
         if user is None:return
-        if self.path.split("?")[0]!="/":
+        route=self.path.split("?")[0]
+        if route not in ("/","/review"):
             return self.send_page(404,"Not found")
+        if route=="/review" and not REVIEW.allowed(user):
+            return self.send_page(403,"Access denied")
         try:
             length=int(self.headers.get("Content-Length","0"))
             if not 0<length<=8192 or self.headers.get_content_type()!="application/x-www-form-urlencoded":
@@ -233,6 +253,16 @@ class Handler(BaseHTTPRequestHandler):
             fields={k:v[0] for k,v in values.items()}
             if not compare_digest(fields.get("csrf",""),csrf(user)):
                 return self.send_page(403,"Invalid request. Reload the page.")
+            if route=="/review":
+                try:
+                    assign(REVIEW,user,fields)
+                except (ReviewError,ValueError,KeyError,TypeError):
+                    return self.send_page(400,'Correction rejected. <a href="./review">Reload receipt review</a>')
+                self.send_response(303)
+                self.send_header("Location","./review?household="+fields["filter"])
+                self.send_header("Cache-Control","no-store")
+                self.end_headers()
+                return
             store=self.store(user)
             if fields.get("action")=="add":
                 store.add_account(fields["retailer"],fields["household"],fields["label"])
@@ -295,6 +325,10 @@ if __name__=="__main__":
     health_thread=None
     try:
         options=json.loads(Path("/data/options.json").read_text())
+        try:
+            REVIEW=ReviewClient(options)
+        except (ValueError,TypeError):
+            print("Receipt review configuration unavailable.",flush=True)
         if options.get("health_export_enabled") is True:
             health_thread=threading.Thread(target=export_health,args=(health_stop,Path("/share/shopping_intelligence/companion-health.json")),daemon=True)
             health_thread.start()
