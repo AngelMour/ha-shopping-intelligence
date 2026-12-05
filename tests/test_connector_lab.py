@@ -62,3 +62,56 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(self.cache.get(other, "synthetic-1"))
         self.assertEqual(synchronize(other, self.adapter, self.sink, self.cache).accepted, 1)
         self.assertEqual(len(self.sink.receipts), 1)
+
+from connector_lab.walmart_saved_export import WalmartSavedExportAdapter, normalize
+
+def walmart_fixture(key="fixture-1", address="Tulsa, OK 74101"):
+    return {"orderNumber":key,"orderDate":"2026-01-01",
+            "invoice":{"orderNumber":key,"orderStatus":"Delivered","orderTotal":"$2.00",
+                       "addressLine":address,"items":[{"productName":"Synthetic item","quantity":1,
+                        "price":"2.00","unitPrice":"2.00","usItemId":"fixture-product","deliveryStatus":"Delivered"}]}}
+
+class WalmartAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.account = Account("walmart","fixture-account","unknown")
+        self.orders = [walmart_fixture()]
+    def adapter(self):
+        return WalmartSavedExportAdapter(self.account,lambda:Connection.CONNECTED,
+                                         lambda offset, limit:self.orders[offset:offset+limit])
+    def test_normalized_receipt(self):
+        r, reason = normalize(self.orders[0])
+        self.assertIsNone(reason)
+        self.assertEqual(r["total"],"2.00")
+        self.assertEqual(r["household"],"tulsa")
+        self.assertEqual(r["items"][0]["product_id"],"fixture-product")
+        self.assertNotIn("addressLine",r)
+    def test_unknown_stays_unknown(self):
+        r, _ = normalize(walmart_fixture(address=""))
+        self.assertEqual(r["household"],"unknown")
+    def test_rexburg(self):
+        r, _ = normalize(walmart_fixture(address="Rexburg, ID 83440"))
+        self.assertEqual(r["household"],"rexburg")
+    def test_adjusted_invoice_excluded(self):
+        self.orders[0]["invoice"]["refund"] = "$1.00"
+        self.assertEqual(normalize(self.orders[0])[1],"financial_adjustment")
+    def test_missing_invoice_partial(self):
+        self.orders.append({"orderNumber":"fixture-2"})
+        a=self.adapter()
+        result=synchronize(self.account,a,MemorySink(),MemoryCheckpoints())
+        self.assertEqual(result.outcome,Outcome.PARTIAL)
+        self.assertEqual(result.accepted,1)
+        self.assertEqual(a.exclusions,{"missing_invoice":1})
+    def test_multiple_pages(self):
+        self.orders=[walmart_fixture(str(i)) for i in range(101)]
+        result=synchronize(self.account,self.adapter(),MemorySink(),MemoryCheckpoints())
+        self.assertEqual(result.outcome,Outcome.COMPLETE)
+        self.assertEqual(result.accepted,101)
+    def test_repeat_page_rejected(self):
+        a=WalmartSavedExportAdapter(self.account,lambda:Connection.CONNECTED,
+                                    lambda offset,limit:[walmart_fixture(str(i)) for i in range(50)])
+        result=synchronize(self.account,a,MemorySink(),MemoryCheckpoints())
+        self.assertEqual(result.outcome,Outcome.TRANSIENT_ERROR)
+    def test_disconnect(self):
+        a=self.adapter()
+        a.disconnect(self.account)
+        self.assertEqual(synchronize(self.account,a,MemorySink(),MemoryCheckpoints()).outcome,Outcome.RECONNECT_REQUIRED)
