@@ -10,6 +10,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     entities = [ShoppingSensor(coordinator, entry, f"{r}_monthly_spending", f"{r.replace('_', ' ').title()} monthly spending", r) for r in RETAILERS]
     entities += [ShoppingSensor(coordinator, entry, "total_monthly_spending", "Total monthly spending", "total"), ShoppingSensor(coordinator, entry, "receipt_count", "Receipt count"), ShoppingSensor(coordinator, entry, "products_tracked", "Products tracked"), ShoppingSensor(coordinator, entry, "last_purchase", "Last purchase")]
     entities += [RecommendationSensor(coordinator, entry, household) for household in ("tulsa", "rexburg")]
+    entities.append(SyncStatusSensor(coordinator, entry))
     async_add_entities(entities)
 
 class ShoppingSensor(CoordinatorEntity, SensorEntity):
@@ -73,7 +74,31 @@ class RecommendationSensor(CoordinatorEntity, SensorEntity):
             "household": self.household,
             "as_of": prediction["as_of"],
             "candidate_count": prediction["candidate_count"],
+            "dismissed_count": prediction.get("dismissed_count", 0),
             **prediction["counts"],
             "recommendations": prediction["recommendations"],
             "preview_limit": 20,
         }
+
+
+class SyncStatusSensor(CoordinatorEntity, SensorEntity):
+    _attr_has_entity_name = True
+    _attr_name = "Walmart persistent sync"
+    _attr_icon = "mdi:sync"
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_walmart_persistent_sync"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Shopping Intelligence", manufacturer="Shopping Intelligence")
+
+    @property
+    def _sync(self):
+        return (self.coordinator.data or {}).get("sync_status", {}).get("walmart", {})
+
+    @property
+    def native_value(self):
+        return self._sync.get("status", "unverified")
+
+    @property
+    def extra_state_attributes(self):
+        return {"last_attempt": self._sync.get("last_attempt"), "last_success": self._sync.get("last_success")}
