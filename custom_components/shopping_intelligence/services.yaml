@@ -62,3 +62,56 @@ get_recommendations:
           max: 100
           step: 1
           mode: box
+
+record_sync:
+  name: Record synchronization result
+  description: Persist the current result and last successful attempt.
+  fields:
+    retailer:
+      required: true
+      selector:
+        select:
+          options: [walmart, costco, sams_club]
+    status:
+      required: true
+      selector:
+        select:
+          options: ["ok", "failed"]
+dismiss_recommendation:
+  name: Dismiss household recommendation
+  description: Hide a recommendation for a specified number of calendar days or until another purchase.
+  fields:
+    household:
+      required: true
+      selector:
+        select:
+          options: [tulsa, rexburg]
+    retailer:
+      required: true
+      selector:
+        select:
+          options: [walmart, costco, sams_club]
+    product_key:
+      required: true
+      selector:
+        text:
+    last_purchase:
+      required: true
+      selector:
+        date:
+    days:
+      default: 7
+      selector:
+        number:
+          min: 1
+          max: 90
+          mode: box
+restore_recommendations:
+  name: Restore household recommendations
+  description: Clear saved dismissals for the selected household.
+  fields:
+    household:
+      required: true
+      selector:
+        select:
+          options: [tulsa, rexburg]
