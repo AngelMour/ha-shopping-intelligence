@@ -94,3 +94,30 @@ class PreviewTests(unittest.TestCase):
             fields={"action":action,"key":key,"csrf":server.csrf("fixture-b")}
             self.assertEqual(self.request("POST",user="fixture-b",fields=fields)[0],400)
             self.assertEqual(self.request("POST",fields=fields)[0],403)
+
+    def test_report_http_roundtrip(self):
+        import re, json, time, hmac, hashlib
+        from pairing import proof
+        self.add()
+        key=server.Handler.store(None,"fixture-a").list_accounts()[0]["account_key"]
+        fields={"csrf":server.csrf("fixture-a"),"key":key}
+        status,body=self.request("POST",fields={**fields,"action":"pair_enroll"})
+        self.assertEqual(status,200)
+        secret=re.search(r"Enrollment secret: <code>([0-9a-f]{64})</code>",body).group(1)
+        status,body=self.request("POST",fields={**fields,"action":"pair_challenge"})
+        self.assertEqual(status,200)
+        nonce=re.search(r"Challenge: <code>([0-9a-f]{64})</code>",body).group(1)
+        self.assertEqual(self.request("POST",fields={**fields,"action":"pair_verify","response":proof(secret,key,nonce)})[0],303)
+        payload=json.dumps({"sequence":1,"sent_at":int(time.time()),"outcome":"complete","discovered":5,"accepted":2,"unchanged":3,"failed":0},separators=(",",":"))
+        signature=hmac.new(bytes.fromhex(secret),("shopping-intelligence:report:v1:"+key+":"+payload).encode(),hashlib.sha256).hexdigest()
+        report={**fields,"action":"report_submit","payload":payload,"signature":signature}
+        self.assertEqual(self.request("POST",fields={**report,"csrf":server.csrf("fixture-b")})[0],403)
+        self.assertEqual(self.request("POST",user="fixture-b",fields={**report,"csrf":server.csrf("fixture-b")})[0],400)
+        self.assertEqual(self.request("POST",fields=report)[0],303)
+        body=self.request()[1]
+        self.assertIn("Accepted by exporter: 2",body)
+        self.assertIn("Not connected",body)
+        self.assertNotIn(secret,body)
+        self.assertEqual(self.request("POST",fields=report)[0],400)
+        self.assertEqual(self.request("POST",fields={**fields,"action":"pair_revoke"})[0],303)
+        self.assertNotIn("Accepted by exporter: 2",self.request()[1])
