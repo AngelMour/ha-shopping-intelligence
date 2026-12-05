@@ -9,6 +9,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = entry.runtime_data
     entities = [ShoppingSensor(coordinator, entry, f"{r}_monthly_spending", f"{r.replace('_', ' ').title()} monthly spending", r) for r in RETAILERS]
     entities += [ShoppingSensor(coordinator, entry, "total_monthly_spending", "Total monthly spending", "total"), ShoppingSensor(coordinator, entry, "receipt_count", "Receipt count"), ShoppingSensor(coordinator, entry, "products_tracked", "Products tracked"), ShoppingSensor(coordinator, entry, "last_purchase", "Last purchase")]
+    entities += [RecommendationSensor(coordinator, entry, household) for household in ("tulsa", "rexburg")]
     async_add_entities(entities)
 
 class ShoppingSensor(CoordinatorEntity, SensorEntity):
@@ -33,3 +34,46 @@ class ShoppingSensor(CoordinatorEntity, SensorEntity):
             return (sum(values.values()) if self.retailer == "total" else values[self.retailer]) / 100
         value = data[self.key]
         return date.fromisoformat(value) if self.key == "last_purchase" and value else value
+
+
+class RecommendationSensor(CoordinatorEntity, SensorEntity):
+    """Bounded recommendation preview with counts, never raw receipt records."""
+    _attr_has_entity_name = True
+    _attr_icon = "mdi:cart-outline"
+    _unrecorded_attributes = frozenset({"recommendations"})
+
+    def __init__(self, coordinator, entry, household):
+        super().__init__(coordinator)
+        self.household = household
+        self._attr_name = f"{household.title()} recommendations"
+        self._attr_unique_id = f"{entry.entry_id}_{household}_recommendations"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Shopping Intelligence", manufacturer="Shopping Intelligence")
+
+    @property
+    def _prediction(self):
+        return (self.coordinator.data or {}).get("predictions", {}).get(self.household)
+
+    @property
+    def available(self):
+        return super().available and self._prediction is not None
+
+    @property
+    def native_value(self):
+        prediction = self._prediction
+        if prediction is None:
+            return None
+        return sum(prediction["counts"][key] for key in ("overdue", "due_today", "upcoming"))
+
+    @property
+    def extra_state_attributes(self):
+        prediction = self._prediction
+        if prediction is None:
+            return {}
+        return {
+            "household": self.household,
+            "as_of": prediction["as_of"],
+            "candidate_count": prediction["candidate_count"],
+            **prediction["counts"],
+            "recommendations": prediction["recommendations"],
+            "preview_limit": 20,
+        }
