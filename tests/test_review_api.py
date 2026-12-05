@@ -125,3 +125,73 @@ class ReviewEndpointTests(unittest.IsolatedAsyncioTestCase):
                         dict(self.review,filters={"date_from":"2026-12-02","date_to":"2026-12-01"})):
             self.assertEqual((await self.request(invalid)).status,400)
         self.coordinator.async_request_refresh.assert_not_awaited()
+
+
+    async def test_household_suggestions_are_conservative_and_read_only(self):
+        # Unequal histories; common products have equal prevalence.
+        def add(rid, household, products, retailer="walmart"):
+            self.store.import_receipt(dict(retailer=retailer, receipt_id=rid,
+                purchased="2026-12-01", total="10.00", household=household,
+                items=[dict(line_id=str(i),product="Product "+pid,product_id=pid,
+                            quantity="1",amount="1.00") for i,pid in enumerate(products)]))
+        for i in range(100):
+            add("t"+str(i),"tulsa",["common","t1","t2","t3","t4"] if i<30 else ["common"])
+        for i in range(20):
+            add("r"+str(i),"rexburg",["common","r1","r2"] if i<6 else ["common"])
+        add("candidate-t","unknown",["t1","t2","t3","t4","common"])
+        add("candidate-r","unknown",["r1","r2","common"])
+        add("conflict","unknown",["t1","t2","r1"])
+        add("single","unknown",["t1","t1","t1","common"])
+        add("shared","unknown",["common"])
+        add("new","unknown",["never-seen",""])
+        add("other-retailer","unknown",["t1","t2","t3"],retailer="costco")
+        before=self.store.household_review()["counts"]
+        result=self.store.household_suggestions(limit=100)
+        rows={r["receipt_id"]:r for r in result["suggestions"]}
+        self.assertEqual(rows["candidate-t"]["household"],"tulsa")
+        self.assertEqual(rows["candidate-t"]["strength"],"stronger")
+        self.assertEqual(rows["candidate-r"]["household"],"rexburg")
+        self.assertEqual(rows["candidate-r"]["strength"],"moderate")
+        self.assertEqual(rows["conflict"]["reason"],"conflicting_history")
+        for rid in ("conflict","single","shared","new","other-retailer","synthetic"):
+            self.assertIsNone(rows[rid]["household"])
+        self.assertEqual(rows["single"]["supporting_products"],1)
+        self.assertEqual(rows["other-retailer"]["reason"],"limited_history")
+        self.assertEqual(rows["new"]["identified_products"],1)
+        self.assertEqual(result["counts"],{"tulsa":1,"rexburg":1,"unknown":6})
+        self.assertEqual(self.store.household_review()["counts"],before)
+        self.assertEqual(self.store.household_suggestions(limit=1,offset=1)["suggestions"],result["suggestions"][1:2])
+        for limit,offset in ((0,0),(101,0),(True,0),(1,-1),(1,100001)):
+            with self.assertRaises(ValueError):
+                self.store.household_suggestions(limit=limit,offset=offset)
+        self.store.set_household_override("walmart","candidate-r","rexburg","unknown")
+        after=self.store.household_suggestions(limit=100)
+        self.assertNotIn("candidate-r",[r["receipt_id"] for r in after["suggestions"]])
+        self.assertEqual(after["total"],result["total"]-1)
+
+
+    async def test_suggestion_endpoint_and_filtered_review(self):
+        suggestion={"operation":"suggestions","limit":20,"offset":0}
+        before=self.store.household_review()["counts"]
+        result=await self.request(suggestion)
+        self.assertEqual(result.status,200)
+        self.assertEqual(result.data["counts"],{"unknown":1,"tulsa":0,"rexburg":0})
+        self.assertIsNone(result.data["suggestions"][0]["household"])
+        self.assertEqual((await self.request(suggestion,token="0"*64)).status,403)
+        self.assertEqual((await self.request(dict(suggestion,limit=101))).status,400)
+        result=await self.request(dict(self.review,include_suggestions=True,filters={"product":"Milk"}))
+        self.assertEqual(result.status,200)
+        self.assertEqual(result.data["matched"],1)
+        self.assertEqual(result.data["suggestion_counts"]["unknown"],1)
+        self.assertEqual(result.data["receipts"][0]["suggestion"]["reason"],"limited_history")
+        result=await self.request(dict(self.review,include_suggestions=True,filters={"product":"missing"}))
+        self.assertEqual(result.status,200)
+        self.assertEqual(result.data["receipts"],[])
+        self.assertEqual(result.data["suggestion_counts"]["unknown"],1)
+        result=await self.request(dict(self.review,include_suggestions=True,household="tulsa"))
+        self.assertEqual(result.status,200)
+        self.assertNotIn("suggestion_counts",result.data)
+        for invalid in (1,"true",None):
+            self.assertEqual((await self.request(dict(self.review,include_suggestions=invalid))).status,400)
+        self.assertEqual(self.store.household_review()["counts"],before)
+        self.coordinator.async_request_refresh.assert_not_awaited()

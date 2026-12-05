@@ -115,7 +115,7 @@ class PurchaseStore:
             ).fetchone()
             return {"found": row is not None, "purchased": row[0] if row else None}
 
-    def household_review(self, limit=25, offset=0, household="unknown", filters=None):
+    def household_review(self, limit=25, offset=0, household="unknown", filters=None, include_suggestions=False):
         """Filter effective household receipts without exposing payment or address data."""
         if household not in ("tulsa", "rexburg", "unknown"):
             raise ValueError("Invalid household")
@@ -169,11 +169,115 @@ class PurchaseStore:
                        COALESCE(o.household,r.household), o.household IS NOT NULL,
                        (SELECT COUNT(*) FROM items i WHERE i.retailer=r.retailer AND i.receipt_id=r.receipt_id)
                 """+joined+" ORDER BY r.purchased DESC,r.retailer,r.receipt_id LIMIT ? OFFSET ?", (*params,limit,offset)).fetchall()
-            return {"counts": {k: counts.get(k,0) for k in ("tulsa","rexburg","unknown")},
+            result = {"counts": {k: counts.get(k,0) for k in ("tulsa","rexburg","unknown")},
                     "matched":matched, "offset":offset, "limit":limit, "household":household, "receipts":[
                         {"retailer":r,"receipt_id":i,"purchased":d,"total_cents":t,"source_household":h,
                          "effective_household":e,"manual_override":bool(m),"item_count":n}
                         for r,i,d,t,h,e,m,n in rows]}
+            if include_suggestions is True and household == "unknown":
+                suggestions = self._household_suggestions_snapshot(conn)
+                by_receipt = {(s["retailer"],s["receipt_id"]):s for s in suggestions["suggestions"]}
+                result["suggestion_counts"] = suggestions["counts"]
+                for receipt in result["receipts"]:
+                    evidence = by_receipt.get((receipt["retailer"],receipt["receipt_id"]))
+                    if evidence is not None:
+                        receipt["suggestion"] = {key:evidence[key] for key in
+                            ("household","strength","supporting_products","conflicting_products",
+                             "matched_products","identified_products","reason")}
+            return result
+
+    @staticmethod
+    def _household_product_vote(products, history, totals):
+        """Conservative heuristic, not a calibrated probability.
+
+        Compare per-receipt prevalence within each retailer. Repeated purchases
+        on distinct known receipts matter; quantities and duplicate lines do not.
+        """
+        if min(totals.get("tulsa",0), totals.get("rexburg",0)) < 10:
+            return {"household":None,"strength":"insufficient","supporting_products":0,
+                    "conflicting_products":0,"matched_products":0,"reason":"limited_history"}
+        votes = {"tulsa":0,"rexburg":0}
+        matched = 0
+        for product_id in set(products):
+            a,b = history.get(product_id,(0,0))
+            if a+b:
+                matched += 1
+            # Add one pseudo-observation to each side to temper rare products.
+            pa = (a+1)/(totals["tulsa"]+2)
+            pb = (b+1)/(totals["rexburg"]+2)
+            if a >= 3 and pa >= 3*pb:
+                votes["tulsa"] += 1
+            elif b >= 3 and pb >= 3*pa:
+                votes["rexburg"] += 1
+        winner = max(votes,key=votes.get)
+        other = "rexburg" if winner == "tulsa" else "tulsa"
+        support, conflict = votes[winner], votes[other]
+        # Abstain on contradictory evidence or a single distinctive product.
+        suggested = support >= 2 and conflict == 0 and support >= len(set(products))*0.25
+        strength = ("stronger" if support >= 4 else "moderate") if suggested else "insufficient"
+        return {"household":winner if suggested else None,"strength":strength,
+                "supporting_products":support,"conflicting_products":conflict,
+                "matched_products":matched,
+                "reason":"product_history" if suggested else ("conflicting_history" if conflict else "limited_evidence")}
+
+    def household_suggestions(self, limit=25, offset=0):
+        """Read-only suggestions from known, same-retailer purchase history."""
+        if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or not 0 <= offset <= 100000:
+            raise ValueError("Invalid pagination")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN")
+            result = self._household_suggestions_snapshot(conn)
+            return {**result,"offset":offset,"limit":limit,
+                    "suggestions":result["suggestions"][offset:offset+limit]}
+
+    def _household_suggestions_snapshot(self, conn):
+        """Calculate suggestions within the caller's consistent read transaction."""
+        known = conn.execute("""
+            SELECT r.retailer,COALESCE(o.household,r.household),COUNT(*)
+            FROM receipts r LEFT JOIN household_overrides o USING(retailer,receipt_id)
+            WHERE COALESCE(o.household,r.household) IN ('tulsa','rexburg')
+            GROUP BY r.retailer,COALESCE(o.household,r.household)
+        """).fetchall()
+        totals = {}
+        for retailer,household,n in known:
+            totals.setdefault(retailer,{})[household] = n
+        rows = conn.execute("""
+            SELECT i.retailer,i.product_id,COALESCE(o.household,r.household),
+                   COUNT(DISTINCT i.receipt_id)
+            FROM items i JOIN receipts r USING(retailer,receipt_id)
+            LEFT JOIN household_overrides o USING(retailer,receipt_id)
+            WHERE i.product_id != '' AND COALESCE(o.household,r.household) IN ('tulsa','rexburg')
+            GROUP BY i.retailer,i.product_id,COALESCE(o.household,r.household)
+        """).fetchall()
+        history = {}
+        for retailer,product_id,household,n in rows:
+            pair = history.setdefault(retailer,{}).setdefault(product_id,[0,0])
+            pair[0 if household == "tulsa" else 1] = n
+        unknown = conn.execute("""
+            SELECT r.retailer,r.receipt_id,r.purchased,r.total_cents
+            FROM receipts r LEFT JOIN household_overrides o USING(retailer,receipt_id)
+            WHERE COALESCE(o.household,r.household)='unknown'
+            ORDER BY r.purchased DESC,r.retailer,r.receipt_id
+        """).fetchall()
+        products = {}
+        for retailer,rid,product_id in conn.execute("""
+            SELECT DISTINCT i.retailer,i.receipt_id,i.product_id
+            FROM items i JOIN receipts r USING(retailer,receipt_id)
+            LEFT JOIN household_overrides o USING(retailer,receipt_id)
+            WHERE i.product_id!='' AND COALESCE(o.household,r.household)='unknown'
+        """):
+            products.setdefault((retailer,rid),set()).add(product_id)
+        result = []
+        counts = {"tulsa":0,"rexburg":0,"unknown":0}
+        for retailer,rid,purchased,total in unknown:
+            ids = products.get((retailer,rid),set())
+            vote = self._household_product_vote(ids,history.get(retailer,{}),totals.get(retailer,{}))
+            counts[vote["household"] or "unknown"] += 1
+            result.append({"retailer":retailer,"receipt_id":rid,"purchased":purchased,
+                           "total_cents":total,"identified_products":len(ids),**vote})
+        return {"counts":counts,"total":len(result),"suggestions":result,
+                "method":"product_prevalence_v1",
+                "note":"Heuristic suggestions only; no location verification or automatic assignment."}
 
     def household_receipt_items(self, retailer, receipt_id, limit=40, offset=0):
         """Bounded exact-receipt item list; no credentials or payment metadata."""

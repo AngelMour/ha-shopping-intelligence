@@ -104,8 +104,25 @@ def document(title, body):
     return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>"""+escape(title)+"""</title><style>
 :root{color-scheme:light dark;font:14px system-ui;--border:#82889255;--muted:GrayText;--panel:light-dark(#f5f6f8,#1c1d20);--green:light-dark(#d9eee0,#254c3a);--green-ink:light-dark(#175e38,#b3e4c4);--blue:light-dark(#dceafa,#263f5c);--blue-ink:light-dark(#214d86,#b0d3ff)}
 *{box-sizing:border-box}body{max-width:760px;margin:auto;padding:12px}h1{font-size:23px;margin:10px 0}p{margin:6px 0;overflow-wrap:anywhere}a{color:inherit}small,.muted{color:var(--muted);font-size:12px}nav.tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:14px 0}nav.tabs a{padding:9px 4px;border:1px solid var(--border);border-radius:12px;text-decoration:none;text-align:center;background:var(--panel)}nav.tabs b{display:block;font-size:22px}nav.tabs a[aria-current=page]{border-color:#cd9a42;box-shadow:inset 0 0 0 1px #cd9a42}
-article{border:1px solid var(--border);border-radius:13px;padding:12px;margin:8px 0;background:var(--panel)}.head{display:flex;align-items:center;gap:8px;justify-content:space-between}.retailer{font-weight:650}.amount{font-size:19px;font-weight:700;white-space:nowrap}.date{font-size:12px;color:var(--muted)}.detail{display:block;padding:8px 0;color:inherit;text-decoration:none;border-bottom:1px solid var(--border);font-size:13px}.detail span{float:right}.actions{display:flex;gap:6px;flex-wrap:wrap}.actions button{flex:1 1 110px}.confirm{display:flex;gap:7px;align-items:center;font-size:12px;margin:7px 0}.confirm input{width:16px;height:16px;margin:0}.tulsa{background:var(--green);color:var(--green-ink)}.rexburg{background:var(--blue);color:var(--blue-ink)}button,input,select{font:inherit;border:1px solid var(--border);border-radius:8px;padding:8px;color:inherit;min-width:0}button{cursor:pointer;font-weight:600;min-height:36px}input[type=search]{width:100%;margin:5px 0}.filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0}.filters label{display:flex;flex-direction:column;gap:3px;font-size:12px}.wide{grid-column:1/-1}details{margin:5px 0}summary{cursor:pointer;font-size:13px}.nav{display:flex;justify-content:space-between;gap:8px;margin:14px 0}.item{display:flex;gap:12px;justify-content:space-between;border-bottom:1px solid var(--border);padding:10px 0}.item strong{overflow-wrap:anywhere}.item .amount{font-size:14px}.meta{overflow-wrap:anywhere}.tools{display:flex;gap:8px;align-items:center}
+article{border:1px solid var(--border);border-radius:13px;padding:12px;margin:8px 0;background:var(--panel)}.head{display:flex;align-items:center;gap:8px;justify-content:space-between}.retailer{font-weight:650}.amount{font-size:19px;font-weight:700;white-space:nowrap}.date{font-size:12px;color:var(--muted)}.detail{display:block;padding:8px 0;color:inherit;text-decoration:none;border-bottom:1px solid var(--border);font-size:13px}.detail span{float:right}.actions{display:flex;gap:6px;flex-wrap:wrap}.actions button{flex:1 1 110px}.confirm{display:flex;gap:7px;align-items:center;font-size:12px;margin:7px 0}.confirm input{width:16px;height:16px;margin:0}.tulsa{background:var(--green);color:var(--green-ink)}.rexburg{background:var(--blue);color:var(--blue-ink)}button,input,select{font:inherit;border:1px solid var(--border);border-radius:8px;padding:8px;color:inherit;min-width:0}button{cursor:pointer;font-weight:600;min-height:36px}input[type=search]{width:100%;margin:5px 0}.filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0}.filters label{display:flex;flex-direction:column;gap:3px;font-size:12px}.wide{grid-column:1/-1}details{margin:5px 0}summary{cursor:pointer;font-size:13px}.nav{display:flex;justify-content:space-between;gap:8px;margin:14px 0}.item{display:flex;gap:12px;justify-content:space-between;border-bottom:1px solid var(--border);padding:10px 0}.item strong{overflow-wrap:anywhere}.item .amount{font-size:14px}.suggestion-summary,.suggestion{border:1px solid var(--border);border-radius:9px;padding:8px;margin:7px 0;font-size:12px}.suggestion.tulsa,.suggestion.rexburg{border-color:currentColor}.suggestion strong{font-size:13px}.meta{overflow-wrap:anywhere}.tools{display:flex;gap:8px;align-items:center}
 </style></head><body>"""+body+"</body></html>"
+
+
+def suggestion_markup(evidence):
+    if not isinstance(evidence,dict):
+        return ""
+    household = evidence.get("household")
+    support = int(evidence.get("supporting_products",0))
+    conflict = int(evidence.get("conflicting_products",0))
+    matched = int(evidence.get("matched_products",0))
+    if household in ("tulsa","rexburg") and evidence.get("strength") in ("moderate","stronger"):
+        strength = "Stronger" if evidence["strength"] == "stronger" else "Moderate"
+        return f'<div class="suggestion {household}"><strong>Suggested: {HOUSEHOLDS[household]}</strong> · {strength} evidence<p>{support} supporting products · {matched} matched historical products</p><small>Product history only; location not verified.</small></div>'
+    reasons = {"limited_history":"Not enough classified purchase history",
+               "conflicting_history":"Conflicting household product patterns",
+               "limited_evidence":"Not enough distinctive products"}
+    reason = reasons.get(evidence.get("reason"),"Insufficient evidence")
+    return f'<div class="suggestion"><strong>No reliable suggestion</strong><p>{reason} · {support} supporting · {conflict} conflicting</p></div>'
 
 
 def review_page(client, user, token, household, offset, values=None):
@@ -117,6 +134,8 @@ def review_page(client, user, token, household, offset, values=None):
     payload = {"operation":"review","household":household,"offset":offset,"limit":PAGE_SIZE}
     if filters:
         payload["filters"] = filters
+    if household == "unknown":
+        payload["include_suggestions"] = True
     result = client.call(user,payload)
     counts = result["counts"]
     matched = int(result.get("matched",counts[household]))
@@ -132,6 +151,10 @@ def review_page(client, user, token, household, offset, values=None):
 <label>Min total ($)<input type="number" step=".01" min="0" max="1000000" name="min_amount" value="{v("min_amount")}"></label>
 <label>Max total ($)<input type="number" step=".01" min="0" max="1000000" name="max_amount" value="{v("max_amount")}"></label></div></details>
 <div class="tools"><button>Search</button><a href="{link({"household":household})}">Clear filters</a><small>{matched} matching receipts</small></div></form>"""
+    summary = ""
+    if household == "unknown" and "suggestion_counts" in result:
+        sc = result["suggestion_counts"]
+        summary = f'<div class="suggestion-summary"><strong>Suggested households</strong><p>Tulsa {int(sc["tulsa"])} · Rexburg {int(sc["rexburg"])} · Insufficient evidence {int(sc["unknown"])}</p><small>Entire unassigned history. Product patterns only; verify before assigning.</small></div>'
     cards = []
     for row in result["receipts"]:
         retailer = RETAILERS[row["retailer"]]
@@ -147,9 +170,10 @@ def review_page(client, user, token, household, offset, values=None):
         item_count = row.get("item_count")
         item_label = f" · {int(item_count)} items" if item_count is not None else ""
         status = f"Source: {source} · Current: {effective}" if row["manual_override"] or source != effective else effective
+        suggestion = suggestion_markup(row.get("suggestion")) if row["effective_household"] == "unknown" else ""
         cards.append(f"""<article><div class="head"><div><div class="retailer">{escape(retailer)}</div><div class="date">{date}{item_label}</div></div><div class="amount">${total:,.2f}</div></div>
 <a class="detail" href="{details_url}">View purchased items <span>›</span></a><p class="muted meta">{status}{" · Manual correction" if row["manual_override"] else ""}</p>
-<details><summary>Receipt ID</summary><p class="meta">{receipt}</p></details>
+{suggestion}<details><summary>Receipt ID</summary><p class="meta">{receipt}</p></details>
 <form method="post" action="./review">
 <input type="hidden" name="csrf" value="{escape(token,quote=True)}">
 <input type="hidden" name="retailer" value="{row["retailer"]}">
@@ -162,7 +186,7 @@ def review_page(client, user, token, household, offset, values=None):
         nav.append(f'<a href="{link(dict(query,household=household,offset=max(0,offset-PAGE_SIZE)))}">‹ Previous</a>')
     if offset+PAGE_SIZE<matched:
         nav.append(f'<a href="{link(dict(query,household=household,offset=offset+PAGE_SIZE))}">Next ›</a>')
-    return document("Household review",'<a href="./">‹ Accounts</a><h1>Household review</h1><p class="muted">Leave uncertain receipts unassigned.</p><nav class="tabs">'+links+"</nav>"+search+("".join(cards) or "<p>No matching receipts.</p>")+'<nav class="nav">'+" ".join(nav)+"</nav>")
+    return document("Household review",'<a href="./">‹ Accounts</a><h1>Household review</h1><p class="muted">Leave uncertain receipts unassigned.</p><nav class="tabs">'+links+"</nav>"+summary+search+("".join(cards) or "<p>No matching receipts.</p>")+'<nav class="nav">'+" ".join(nav)+"</nav>")
 
 
 def receipt_page(client,user,household,offset,values):
