@@ -63,9 +63,10 @@ try {
     if ($null -ne $code -and $code -eq 0) { $status='ok' } else { $status='failed' }
     $base=[Uri]$env:SHOPPING_HA_URL
     if ($base.Scheme -ne 'https' -or $base.UserInfo) { throw 'Invalid HTTPS endpoint' }
-    $target=[Uri]::new($base,'/api/states/sensor.shopping_intelligence_walmart_sync')
-    $body=@{state=$status;attributes=@{friendly_name='Walmart synchronization';last_attempt=[DateTime]::UtcNow.ToString('o')}} | ConvertTo-Json -Depth 4
+    $target=[Uri]::new($base,'/api/services/shopping_intelligence/record_sync')
+    $body=@{retailer='walmart';status=$status} | ConvertTo-Json -Depth 4
     Invoke-RestMethod -Uri $target -Method Post -Headers @{Authorization=('Bearer '+$env:SHOPPING_HA_TOKEN)} -ContentType 'application/json' -Body $body -MaximumRedirection 0 -TimeoutSec 20 | Out-Null
+    Add-Content -Path (Join-Path $dir 'last-sync.log') -Value ('Persistent sync status delivered: ' + $status)
   } catch {
     Add-Content -Path (Join-Path $dir 'last-sync.log') -Value 'Home Assistant heartbeat delivery failed.'
     if ($code -eq 0) { $code=2 }
