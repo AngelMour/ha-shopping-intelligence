@@ -58,6 +58,9 @@ class HouseholdReviewView(HomeAssistantView):
             if operation == "review" and set(data) in ({"operation", "household", "limit", "offset"}, {"operation", "household", "limit", "offset", "filters"}):
                 result = await hass.async_add_executor_job(
                     coordinator.store.household_review, data["limit"], data["offset"], data["household"], data.get("filters"))
+            elif operation == "suggestions" and set(data) == {"operation", "limit", "offset"}:
+                result = await hass.async_add_executor_job(
+                    coordinator.store.household_suggestions, data["limit"], data["offset"])
             elif operation == "items" and set(data) == {"operation", "retailer", "receipt_id", "limit", "offset"}:
                 result = await hass.async_add_executor_job(
                     coordinator.store.household_receipt_items, data["retailer"], data["receipt_id"], data["limit"], data["offset"])
