@@ -195,3 +195,40 @@ class ReviewEndpointTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.request(dict(self.review,include_suggestions=invalid))).status,400)
         self.assertEqual(self.store.household_review()["counts"],before)
         self.coordinator.async_request_refresh.assert_not_awaited()
+
+
+    async def test_calibration_holdout_and_read_only_endpoint(self):
+        def add(rid, household, ids, retailer="walmart"):
+            self.store.import_receipt(dict(retailer=retailer,receipt_id=rid,
+                purchased="2026-12-01",total="10.00",household=household,
+                items=[dict(line_id=str(i),product="Fixture "+pid,product_id=pid,
+                            quantity="1",amount="1.00") for i,pid in enumerate(ids)]))
+        # Distinctive products on 12 known receipts per side, each with
+        # nine unique products. Relaxing the share increases coverage.
+        for h in ("tulsa","rexburg"):
+            for i in range(12):
+                add(h+str(i),h,[h+"-a",h+"-b"]+[h+str(i)+"-"+str(j) for j in range(9)])
+        # Three observations are not enough when one observation is held out.
+        for i in range(3):
+            add("rare"+str(i),"tulsa",["rare-a","rare-b"])
+        add("manual","unknown",["tulsa-a","tulsa-b"])
+        self.store.set_household_override("walmart","manual","tulsa","unknown")
+        add("unknown-id","unknown",["unseen"])
+        before=self.store.household_review()["counts"]
+        response=await self.request({"operation":"calibration"})
+        self.assertEqual(response.status,200)
+        self.assertEqual(response.headers["Cache-Control"],"no-store")
+        result=response.data
+        self.assertEqual(result["coverage"]["tulsa"],{"receipts":15,"with_product_ids":15})
+        self.assertEqual(result["coverage"]["rexburg"],{"receipts":12,"with_product_ids":12})
+        self.assertEqual(result["coverage"]["unknown"],{"receipts":2,"with_product_ids":1})
+        current=result["metrics"]["current_25pct"]
+        candidate=result["metrics"]["candidate_two_distinctive"]
+        self.assertEqual(current["tulsa"],{"reference":15,"tulsa":0,"rexburg":0,"abstain":15})
+        self.assertEqual(current["rexburg"],{"reference":12,"tulsa":0,"rexburg":0,"abstain":12})
+        self.assertEqual(candidate["tulsa"],{"reference":15,"tulsa":12,"rexburg":0,"abstain":3})
+        self.assertEqual(candidate["rexburg"],{"reference":12,"tulsa":0,"rexburg":12,"abstain":0})
+        self.assertEqual((await self.request({"operation":"calibration"},token="0"*64)).status,403)
+        self.assertEqual((await self.request({"operation":"calibration","extra":True})).status,400)
+        self.assertEqual(self.store.household_review()["counts"],before)
+        self.coordinator.async_request_refresh.assert_not_awaited()
