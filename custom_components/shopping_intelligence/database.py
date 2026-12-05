@@ -1,7 +1,8 @@
 """Local receipt store; independent of Home Assistant Recorder."""
 import sqlite3
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
+from statistics import median
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -94,6 +95,56 @@ class PurchaseStore:
                 (retailer, receipt_id.strip()),
             ).fetchone()
             return {"found": row is not None, "purchased": row[0] if row else None}
+
+    def recommendations(self, household, today, limit=20):
+        """Conservative purchase-cycle estimates, not measured inventory."""
+        if household not in {"tulsa", "rexburg"}:
+            raise ValueError("Explicit household required")
+        today = date.fromisoformat(today)
+        cutoff = (today - timedelta(days=365)).isoformat()
+        with closing(sqlite3.connect(Path(self.path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as conn:
+            rows = conn.execute("""
+                SELECT i.retailer, i.product_id, i.product, r.purchased
+                FROM items i JOIN receipts r USING (retailer, receipt_id)
+                WHERE r.household=? AND r.purchased BETWEEN ? AND ?
+                AND i.product_id <> ''
+                ORDER BY r.purchased, i.product
+            """, (household, cutoff, today.isoformat())).fetchall()
+        groups = {}
+        for retailer, product_id, name, purchased in rows:
+            key = (retailer, product_id)
+            group = groups.setdefault(key, {"dates": set(), "name": name})
+            group["dates"].add(date.fromisoformat(purchased))
+            group["name"] = name
+        results = []
+        for (retailer, product_id), group in groups.items():
+            dates = sorted(group["dates"])
+            if len(dates) < 4:
+                continue
+            gaps = [(b-a).days for a,b in zip(dates, dates[1:])]
+            cycle = median(gaps)
+            if not 3 <= cycle <= 90:
+                continue
+            variability = median(abs(gap-cycle) for gap in gaps) / cycle
+            if variability > 0.5:
+                continue
+            elapsed = (today-dates[-1]).days
+            if elapsed > cycle * 3:
+                continue
+            due = dates[-1] + timedelta(days=round(cycle))
+            remaining = (due-today).days
+            if remaining > 7:
+                continue
+            results.append({
+                "retailer": retailer, "product_id": product_id, "product": group["name"],
+                "purchase_days": len(dates), "median_interval_days": cycle,
+                "last_purchase": dates[-1].isoformat(), "expected_date": due.isoformat(),
+                "days_until_expected": remaining,
+                "status": "overdue" if remaining < 0 else "due_today" if remaining == 0 else "upcoming",
+                "confidence": "higher" if len(dates) >= 6 and variability <= 0.25 else "moderate",
+            })
+        results.sort(key=lambda x: (x["confidence"] != "higher", x["days_until_expected"], -x["purchase_days"], x["product"]))
+        return {"household": household, "as_of": today.isoformat(), "candidate_count": len(results), "recommendations": results[:limit]}
 
     def summary(self, month: str):
         with closing(self._connect()) as conn:
