@@ -55,9 +55,12 @@ class HouseholdReviewView(HomeAssistantView):
             if not isinstance(data, dict):
                 raise ValueError()
             operation = data.get("operation")
-            if operation == "review" and set(data) == {"operation", "household", "limit", "offset"}:
+            if operation == "review" and set(data) in ({"operation", "household", "limit", "offset"}, {"operation", "household", "limit", "offset", "filters"}):
                 result = await hass.async_add_executor_job(
-                    coordinator.store.household_review, data["limit"], data["offset"], data["household"])
+                    coordinator.store.household_review, data["limit"], data["offset"], data["household"], data.get("filters"))
+            elif operation == "items" and set(data) == {"operation", "retailer", "receipt_id", "limit", "offset"}:
+                result = await hass.async_add_executor_job(
+                    coordinator.store.household_receipt_items, data["retailer"], data["receipt_id"], data["limit"], data["offset"])
             elif operation == "assign" and set(data) == {"operation", "retailer", "receipt_id", "household", "expected_household", "confirm"}:
                 if (data["confirm"] is not True or data["retailer"] not in RETAILERS
                     or not isinstance(data["receipt_id"], str) or not 1 <= len(data["receipt_id"]) <= 128
