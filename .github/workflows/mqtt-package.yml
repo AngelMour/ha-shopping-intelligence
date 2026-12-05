@@ -18,11 +18,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t si-mqtt-package:test shopping_intelligence_mqtt
+      - name: Verify bundled provisioning source
+        run: cmp tools/provision-mqtt.py shopping_intelligence_mqtt/provision_mqtt.py
+      - name: Verify setup mode has no MQTT listener and rejects direct access
+        run: |
+          docker run -d --name si-setup-test si-mqtt-package:test
+          trap 'docker rm -f si-setup-test >/dev/null' EXIT
+          docker exec si-setup-test python3 -c 'import time,socket; time.sleep(2); assert socket.socket().connect_ex(("127.0.0.1",8883)) != 0'
+          docker exec si-setup-test python3 -c 'import http.client; c=http.client.HTTPConnection("127.0.0.1",8099,timeout=5); c.request("GET","/",headers={"X-Remote-User-Id":"fixture"}); assert c.getresponse().status==403'
       - name: Refuse startup without provisioning
         run: |
           set +e
-          output=$(docker run --rm si-mqtt-package:test 2>&1)
+          dir=$(mktemp -d)
+          printf '{"mode":"broker"}' > "$dir/options.json"
+          output=$(docker run --rm -v "$dir:/data" si-mqtt-package:test 2>&1)
           code=$?
+          rm -rf "$dir"
           set -e
           test "$code" -eq 1
           echo "$output" | grep -F 'Broker not provisioned'
