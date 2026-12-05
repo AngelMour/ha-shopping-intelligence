@@ -61,6 +61,8 @@ def main():
             return 0 if result.outcome==Outcome.COMPLETE and not replay.accepted and not replay.failed else 1
     except Exception as exc:
         print("Preview failed:",type(exc).__name__)
+        if isinstance(exc, RuntimeError) and str(exc).startswith(("Exporter response failed:","Exporter rejected request:")):
+            print(str(exc))
         return 2
 
 if __name__=="__main__":
