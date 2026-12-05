@@ -11,6 +11,7 @@ import os
 from connector_lab.contracts import Account
 from pairing import Pairing
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from connector_lab.state_store import StateStore
 
 SUPERVISOR = "172.30.32.2"
@@ -22,6 +23,15 @@ HOUSEHOLDS = {"unknown":"Unassigned","tulsa":"Tulsa","rexburg":"Rexburg"}
 
 def csrf(user):
     return digest(KEY,user.encode(),"sha256").hex()
+
+def format_stamp(value):
+    if value is None:
+        return "Never"
+    try:
+        zone=ZoneInfo(os.environ.get("TZ","UTC"))
+    except (ValueError,ZoneInfoNotFoundError):
+        zone=timezone.utc
+    return datetime.fromtimestamp(value,zone).strftime("%b %d, %Y · %I:%M %p %Z")
 
 def page(rows,user,pairing=None):
     token=csrf(user)
@@ -35,13 +45,24 @@ def page(rows,user,pairing=None):
             account=Account(row["retailer"],row["account_key"],row["household"])
             status=pairing.status(account)
             verified=status["last_verified"]
-            stamp=datetime.fromtimestamp(verified,timezone.utc).isoformat() if verified else "Never"
+            stamp=format_stamp(verified)
             key=escape(row["account_key"])
             common=f'<input type="hidden" name="csrf" value="{token}"><input type="hidden" name="key" value="{key}">'
             setup+=f'<details><summary>Exporter pairing (experimental)</summary><p>Enrollment: {"Enrolled" if status["enrolled"] else "Not enrolled"} · Last proof: {stamp}</p><p>Pairing is a manual proof test, not retailer access or synchronization. Do not share enrollment secrets.</p><form method="post" action="./">{common}<button name="action" value="pair_enroll">{"Rotate enrollment" if status["enrolled"] else "Enroll exporter"}</button></form>'
             if status["enrolled"]:
                 setup+=f'<form method="post" action="./">{common}<button name="action" value="pair_challenge">Generate challenge</button></form><form method="post" action="./">{common}<label>Exporter proof<input name="response" maxlength="64" required autocomplete="off"></label><button name="action" value="pair_verify">Verify proof</button></form><form method="post" action="./">{common}<button class="secondary" name="action" value="pair_revoke">Revoke pairing</button></form>'
             setup+="</details>"
+            if verified is not None:
+                latest=pairing.latest_report(account)
+                setup+='<details><summary>Exporter reports (manual preview)</summary>'
+                if latest:
+                    report=latest["report"]
+                    received=format_stamp(latest["received"])
+                    outcome=escape(report["outcome"])
+                    setup+=f'<p>Last signed report: {received}</p><p>Reported outcome: {outcome}</p><p>Discovered: {report["discovered"]} · Accepted by exporter: {report["accepted"]} · Unchanged: {report["unchanged"]} · Failed: {report["failed"]}</p>'
+                else:
+                    setup+='<p>No signed reports received.</p>'
+                setup+=f'<p>Exporter-reported counts are not proof of Home Assistant receipt acceptance. Automatic transport is not enabled.</p><form method="post" action="./">{common}<label>Report JSON<textarea name="payload" maxlength="2048" required autocomplete="off"></textarea></label><label>Report signature<input name="signature" maxlength="64" required autocomplete="off"></label><button name="action" value="report_submit">Verify report</button></form></details>'
         cards.append(f"""<article><div><strong>{label}</strong><p>{retailer} · {household}</p>
         <p>Not connected · No collection configured</p>{setup}</div>
         <form method="post" action="./">
@@ -56,8 +77,8 @@ def page(rows,user,pairing=None):
 body{max-width:760px;margin:0 auto;padding:24px}h1{font-size:25px;margin:0}.brand{display:flex;align-items:center;gap:14px}.brand img{width:64px;height:64px;border-radius:12px}h2{font-size:17px}
 p{margin:5px 0;color:var(--muted)}section,article{border:1px solid var(--border);border-radius:14px;padding:16px;margin:12px 0}
 article{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
-label{display:block;margin:12px 0 5px}select,input:not([type=checkbox]),button{font:inherit;padding:10px;border:1px solid var(--border);border-radius:9px;box-sizing:border-box}
-select,input:not([type=checkbox]){width:100%}button{background:#466b36;color:white;cursor:pointer;margin-top:12px}.secondary{background:transparent;color:inherit}.confirm{font-size:12px}
+label{display:block;margin:12px 0 5px}select,textarea,input:not([type=checkbox]),button{font:inherit;padding:10px;border:1px solid var(--border);border-radius:9px;box-sizing:border-box}
+select,textarea,input:not([type=checkbox]){width:100%}textarea{min-height:90px}button{background:#466b36;color:white;cursor:pointer;margin-top:12px}.secondary{background:transparent;color:inherit}.confirm{font-size:12px}
 details{margin:12px 0;max-width:480px}summary{cursor:pointer;color:inherit;font-weight:600}a{color:inherit;text-decoration:underline}li{margin:8px 0}.notice{color:var(--muted);font-size:13px}.status{display:inline-block;padding:4px 8px;border:1px solid var(--border);border-radius:12px}
 </style></head><body><header class="brand"><img alt="" src="data:image/png;base64,"""+BRAND+""""><div><h1>Shopping Intelligence Companion</h1><p>Development preview</p></div></header>
 <section><strong>Local account management</strong><p>Guided Walmart sign-in is available on its official website. Direct account authorization and automatic collection in this app are not enabled. Your existing importer is unaffected.</p></section>
@@ -119,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
             store=self.store(user)
             if fields.get("action")=="add":
                 store.add_account(fields["retailer"],fields["household"],fields["label"])
-            elif fields.get("action") in {"pair_enroll","pair_challenge","pair_verify","pair_revoke"}:
+            elif fields.get("action") in {"pair_enroll","pair_challenge","pair_verify","pair_revoke","report_submit"}:
                 row=next((r for r in store.list_accounts() if r["account_key"]==fields.get("key")),None)
                 if not row:raise ValueError()
                 account=Account(row["retailer"],row["account_key"],row["household"])
@@ -134,6 +155,8 @@ class Handler(BaseHTTPRequestHandler):
                 if action=="pair_verify" and not pairing.verify(account,fields.get("response","")):
                     return self.send_page(400,'<p>Proof rejected. Generate a new challenge.</p><a href="./">Return to accounts</a>')
                 if action=="pair_revoke":pairing.revoke(account)
+                if action=="report_submit" and not pairing.accept_report(account,fields.get("payload",""),fields.get("signature","")):
+                    return self.send_page(400,'<p>Report rejected. Check signature, timestamp, enrollment and sequence.</p><a href="./">Return to accounts</a>')
             elif fields.get("action")=="remove" and fields.get("confirm")=="yes":
                 row=next((r for r in store.list_accounts() if r["account_key"]==fields.get("key")),None)
                 if not row:raise ValueError()
