@@ -1,0 +1,24 @@
+name: MQTT app package tests
+on:
+  push:
+    paths:
+      - 'shopping_intelligence_mqtt/**'
+      - '.github/workflows/mqtt-package.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t si-mqtt-package:test shopping_intelligence_mqtt
+      - name: Refuse startup without provisioning
+        run: |
+          set +e
+          output=$(docker run --rm si-mqtt-package:test 2>&1)
+          code=$?
+          set -e
+          test "$code" -eq 1
+          echo "$output" | grep -F 'Broker not provisioned'
