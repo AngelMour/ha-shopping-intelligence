@@ -168,3 +168,30 @@ class ReviewEndpointTests(unittest.IsolatedAsyncioTestCase):
         after=self.store.household_suggestions(limit=100)
         self.assertNotIn("candidate-r",[r["receipt_id"] for r in after["suggestions"]])
         self.assertEqual(after["total"],result["total"]-1)
+
+
+    async def test_suggestion_endpoint_and_filtered_review(self):
+        suggestion={"operation":"suggestions","limit":20,"offset":0}
+        before=self.store.household_review()["counts"]
+        result=await self.request(suggestion)
+        self.assertEqual(result.status,200)
+        self.assertEqual(result.data["counts"],{"unknown":1,"tulsa":0,"rexburg":0})
+        self.assertIsNone(result.data["suggestions"][0]["household"])
+        self.assertEqual((await self.request(suggestion,token="0"*64)).status,403)
+        self.assertEqual((await self.request(dict(suggestion,limit=101))).status,400)
+        result=await self.request(dict(self.review,include_suggestions=True,filters={"product":"Milk"}))
+        self.assertEqual(result.status,200)
+        self.assertEqual(result.data["matched"],1)
+        self.assertEqual(result.data["suggestion_counts"]["unknown"],1)
+        self.assertEqual(result.data["receipts"][0]["suggestion"]["reason"],"limited_history")
+        result=await self.request(dict(self.review,include_suggestions=True,filters={"product":"missing"}))
+        self.assertEqual(result.status,200)
+        self.assertEqual(result.data["receipts"],[])
+        self.assertEqual(result.data["suggestion_counts"]["unknown"],1)
+        result=await self.request(dict(self.review,include_suggestions=True,household="tulsa"))
+        self.assertEqual(result.status,200)
+        self.assertNotIn("suggestion_counts",result.data)
+        for invalid in (1,"true",None):
+            self.assertEqual((await self.request(dict(self.review,include_suggestions=invalid))).status,400)
+        self.assertEqual(self.store.household_review()["counts"],before)
+        self.coordinator.async_request_refresh.assert_not_awaited()
