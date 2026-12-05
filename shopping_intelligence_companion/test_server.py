@@ -189,3 +189,45 @@ class PreviewTests(unittest.TestCase):
             health=json.loads(self.request(path="/health")[1])
             self.assertEqual(health["report_status"],"pairing_required")
             self.assertIsNone(health["accepted"])
+
+    def test_review_disabled_by_default(self):
+        self.assertEqual(self.request(path="/review")[0],403)
+        self.assertNotIn("Review and correct receipt assignments",self.request()[1])
+
+    def test_review_owner_scope_and_assignment(self):
+        from household_review import ReviewClient
+        from hashlib import sha256
+        client=ReviewClient({"review_enabled":True,"review_owner":sha256(b"fixture-a").hexdigest(),
+                             "review_url":"https://fixture.invalid","review_token":"a"*64})
+        result={"counts":{"unknown":21,"tulsa":0,"rexburg":0},"receipts":[{
+            "retailer":"walmart","receipt_id":"synthetic-<script>","purchased":"2026-12-01",
+            "total_cents":349,"source_household":"unknown","effective_household":"unknown","manual_override":False}]}
+        with patch.object(server,"REVIEW",client),patch.object(client,"call",return_value=result) as call:
+            self.assertEqual(self.request(user="fixture-b",path="/review")[0],403)
+            self.assertNotIn("Review and correct receipt assignments",self.request(user="fixture-b")[1])
+            self.assertIn("Review and correct receipt assignments",self.request()[1])
+            status,body=self.request(path="/review")
+            self.assertEqual(status,200)
+            self.assertIn("Unassigned · 21",body)
+            self.assertIn("synthetic-&lt;script&gt;",body)
+            self.assertNotIn("<script>",body)
+            self.assertIn("Next",body)
+            self.assertNotIn(client.token,body)
+            call.assert_called_with("fixture-a",{"operation":"review","household":"unknown","offset":0,"limit":20})
+            self.assertEqual(self.request(path="/review?household=rexburg&offset=20")[0],200)
+            call.assert_called_with("fixture-a",{"operation":"review","household":"rexburg","offset":20,"limit":20})
+            fields={"csrf":server.csrf("fixture-a"),"retailer":"walmart","receipt_id":"synthetic-1",
+                    "expected_household":"unknown","filter":"unknown","household":"tulsa","confirm":"yes"}
+            call.reset_mock()
+            self.assertEqual(self.request("POST",user="fixture-b",path="/review",fields=fields)[0],403)
+            self.assertEqual(self.request("POST",path="/review",fields={**fields,"csrf":"bad"})[0],403)
+            self.assertEqual(self.request("POST",path="/review",fields={**fields,"confirm":"no"})[0],400)
+            call.assert_not_called()
+            self.assertEqual(self.request("POST",path="/review",fields=fields)[0],303)
+            call.assert_called_once_with("fixture-a",{"operation":"assign","retailer":"walmart",
+                "receipt_id":"synthetic-1","expected_household":"unknown","household":"tulsa","confirm":True})
+            result["receipts"][0].update(manual_override=True,effective_household="tulsa")
+            self.assertIn("Restore retailer classification",self.request(path="/review?household=tulsa")[1])
+            self.assertEqual(self.request("POST",path="/review",fields={**fields,"expected_household":"tulsa",
+                "filter":"tulsa","household":"restore_source"})[0],303)
+            self.assertEqual(call.call_args.args[1]["household"],"restore_source")
