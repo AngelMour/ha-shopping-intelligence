@@ -1,9 +1,17 @@
 # Run interactively under the Windows account that owns the Chrome profile.
-param([switch]$Install)
+param([switch]$Install, [switch]$UpdateTask)
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path $env:LOCALAPPDATA 'ShoppingIntelligence'
 $config = Join-Path $dir 'credentials.xml'
 $script = Join-Path $HOME 'walmart-sync.mjs'
+if ($UpdateTask) {
+  $task = Get-ScheduledTask -TaskName 'Shopping Intelligence Walmart Sync'
+  if ($task.State -eq 'Running') { throw 'Synchronization is running; do not update the task yet.' }
+  $action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument ('-NoProfile -WindowStyle Hidden -File "' + $PSCommandPath + '"')
+  Set-ScheduledTask -TaskName 'Shopping Intelligence Walmart Sync' -Action $action | Out-Null
+  Write-Output 'Existing task updated; credentials and schedule retained.'
+  exit
+}
 if ($Install) {
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   if (!(Test-Path $script)) { throw 'Download walmart-sync.mjs first.' }
@@ -13,7 +21,7 @@ if ($Install) {
   [pscustomobject]@{Url=$url;HA=$ha;Walmart=$wm} | Export-Clixml -Path $config
   $node = (Get-Command node.exe -ErrorAction Stop).Source
   Set-Content -Path (Join-Path $dir 'node-path.txt') -Value $node
-  $action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument ('-NoProfile -File "' + $PSCommandPath + '"')
+  $action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument ('-NoProfile -WindowStyle Hidden -File "' + $PSCommandPath + '"')
   $trigger = New-ScheduledTaskTrigger -Daily -At 7pm
   $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
   $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -StartWhenAvailable
@@ -35,7 +43,7 @@ try {
   # Windows PowerShell 5.1 treats redirected native stderr as error records.
   # Use process-level redirection and check the actual Node exit code.
   $errLog=Join-Path $dir 'last-sync-error.log'
-  $p=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --all') -RedirectStandardOutput $log -RedirectStandardError $errLog -NoNewWindow -Wait -PassThru
+  $p=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --changed') -RedirectStandardOutput $log -RedirectStandardError $errLog -WindowStyle Hidden -Wait -PassThru
   $code=$p.ExitCode
   Add-Content -Path $log -Value ("Node exit code: " + $code)
   if ($code -ne 0) {
