@@ -171,7 +171,16 @@ class Handler(BaseHTTPRequestHandler):
                 if action=="mqtt_import":
                     if account.retailer!="walmart" or pairing.status(account)["last_verified"] is None:
                         raise ValueError()
-                    save_credentials(DATA,sha256(user.encode()).hexdigest(),account.account_key,fields["mqtt_password"],fields["mqtt_ca"])
+                    try:
+                        save_credentials(DATA,sha256(user.encode()).hexdigest(),account.account_key,fields["mqtt_password"],fields["mqtt_ca"])
+                    except ValueError as exc:
+                        known={"Invalid binding","Invalid password","Invalid CA certificate","Credentials already stored"}
+                        message=str(exc) if str(exc) in known else "Invalid credential format"
+                        return self.send_page(400,f'<p>{escape(message)}.</p><a href="./">Return to account</a>')
+                    except ssl.SSLError:
+                        return self.send_page(400,'<p>CA certificate could not be decoded. Copy the complete certificate.</p><a href="./">Return to account</a>')
+                    except OSError:
+                        return self.send_page(400,'<p>Private credential storage unavailable.</p><a href="./">Return to account</a>')
                 if action=="pair_enroll":
                     secret=pairing.enroll(account)
                     return self.send_page(200,f'<h1>Exporter enrollment</h1><p>Keep this secret private. Do not screenshot or send it to anyone.</p><p>Account key: <code>{escape(account.account_key)}</code></p><p>Enrollment secret: <code>{secret}</code></p><p><a href="./">Return to accounts</a></p>')
