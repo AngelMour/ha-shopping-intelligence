@@ -1,0 +1,30 @@
+# Local-first retailer account connectors — v0.3 design
+
+Status: approved development direction, not implemented. Preserve the working v0.2 Walmart Windows bridge as fallback until parity is verified.
+
+## User experience
+Install integration and optional companion app; choose retailer and account label; assign household; initiate retailer sign-in in a user-controlled browser; complete MFA or CAPTCHA manually; preview import scope and explicitly enable scheduled sync. Show last attempt, last success, imported counts, reconnect-required and disconnect controls. Multiple accounts per retailer supported by design. No automatic purchases.
+
+## Architecture
+- HA integration owns normalized receipts, household separation, recommendations and dashboards.
+- Companion app owns retailer adapters, session storage, collection jobs and retry scheduling. Develop independently of production. Evaluate HA OS app packaging and browser compatibility before claiming Windows-free operation.
+- Prefer documented consumer authorization and receipt APIs where available. Otherwise evaluate user-authorized browser collection subject to retailer terms and access controls. Do not invent OAuth endpoints, bypass CAPTCHA, evade bot controls or collect passwords through HA forms.
+- Existing Walmart exporter is the first transitional adapter; investigate its licensing and integration interface before redistributing or bundling anything.
+- Costco and Sam's Club each require separate feasibility and terms review. Manual receipt import remains supported.
+
+## Adapter contract
+Each adapter exposes capabilities, connection status, interactive authorization initiation, incremental discovery, receipt retrieval, normalization and disconnect. Use explicit outcomes: connected, reconnect_required, unsupported, transient_error, complete, partial. A partial collection cannot report full success. Persist checkpoints after confirmed receipt acceptance only. Use retailer/account scope for checkpoints and validate receipt identity across accounts to avoid duplicate imports. Preserve household evidence, exclusions and source provenance. Never infer household from retailer alone.
+
+## Security and privacy
+Store sessions locally with restrictive permissions, never in source control, logs, dashboards or generic receipt attributes. Use least privilege and an authenticated local app-to-integration channel; existing administrative import action is transitional, not a public endpoint. Evaluate backup treatment of secrets and browser state. No cloud relay by default. Disconnect stops collection and removes locally held session material; explain separately how retailer-side revocation and deletion of imported records work. Provide explicit retention and deletion controls before public release.
+
+## Delivery milestones
+1. Define adapter contract and synthetic fixtures; build test-only adapter and job runner.
+2. Wrap the existing Walmart collection workflow behind the contract and compare receipt counts, duplicates, status and restart behavior.
+3. Prototype user-controlled retailer sign-in and local session renewal. Verify feasibility of HA OS companion app; retain desktop fallback if required.
+4. Add guided HA configuration and reauthentication flow, account/household mapping, scope selection and health monitoring.
+5. Independently assess and implement Costco and Sam's Club, then additional stores.
+6. Test clean install, upgrade, disconnect, multi-account deduplication, refund handling, recovery, security and documentation; select license with owner approval before public distribution.
+
+## Acceptance gates
+No production switch until a preview/test installation demonstrates equivalent or better receipt accuracy and repeated successful scheduled runs. No mandatory commercial service. Existing purchase data, dismissals and dashboard behavior must remain intact. Authentication capability is retailer-dependent and not promised. Public release requires explicit review of retailer terms, dependencies and licensing.
