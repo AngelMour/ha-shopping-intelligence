@@ -25,7 +25,7 @@ class ProvisionTests(unittest.TestCase):
             hashed=(broker/"passwords").read_text()
             self.assertNotIn(a["password"],hashed)
             self.assertNotIn(b["password"],hashed)
-            self.assertEqual((broker/"acl").read_text(),"user exporter_"+key+"\ntopic write shopping-intelligence/v1/"+key+"/report\nuser companion\ntopic read shopping-intelligence/v1/"+key+"/report\n")
+            self.assertEqual((broker/"acl").read_text(),"user exporter_"+key+"\ntopic write shopping-intelligence/v1/"+key+"/report\ntopic read shopping-intelligence/v1/"+key+"/ack\nuser companion\ntopic read shopping-intelligence/v1/"+key+"/report\ntopic write shopping-intelligence/v1/"+key+"/ack\n")
             subprocess.run(["openssl","verify","-CAfile",str(root/"ca.crt"),"-verify_hostname","localhost",str(broker/"server.crt")],check=True,capture_output=True)
             wrong=subprocess.run(["openssl","verify","-CAfile",str(root/"ca.crt"),"-verify_hostname","wrong.invalid",str(broker/"server.crt")],capture_output=True)
             self.assertNotEqual(wrong.returncode,0)
