@@ -1,5 +1,6 @@
 """Ingress-only account metadata preview. No retailer login, secrets or HA API."""
 from hashlib import sha256
+from base64 import b64encode
 from hmac import compare_digest, digest
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +14,7 @@ from connector_lab.state_store import StateStore
 SUPERVISOR = "172.30.32.2"
 DATA = Path("/data/companion-preview")
 KEY = token_bytes(32)
+BRAND = b64encode(Path(__file__).with_name("icon.png").read_bytes()).decode("ascii")
 RETAILERS = {"walmart":"Walmart","costco":"Costco","sams_club":"Sam's Club"}
 HOUSEHOLDS = {"unknown":"Unassigned","tulsa":"Tulsa","rexburg":"Rexburg"}
 
@@ -37,13 +39,13 @@ def page(rows,user):
     return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Shopping Intelligence Preview</title><style>
 :root{color-scheme:light dark;font:15px system-ui;--muted:#87919d;--border:#7f879544}
-body{max-width:760px;margin:0 auto;padding:24px}h1{font-size:25px;margin:0}h2{font-size:17px}
+body{max-width:760px;margin:0 auto;padding:24px}h1{font-size:25px;margin:0}.brand{display:flex;align-items:center;gap:14px}.brand img{width:64px;height:64px;border-radius:12px}h2{font-size:17px}
 p{margin:5px 0;color:var(--muted)}section,article{border:1px solid var(--border);border-radius:14px;padding:16px;margin:12px 0}
 article{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
 label{display:block;margin:12px 0 5px}select,input:not([type=checkbox]),button{font:inherit;padding:10px;border:1px solid var(--border);border-radius:9px;box-sizing:border-box}
-select,input:not([type=checkbox]){width:100%}button{background:#2879aa;color:white;cursor:pointer;margin-top:12px}.secondary{background:transparent;color:inherit}.confirm{font-size:12px}
+select,input:not([type=checkbox]){width:100%}button{background:#466b36;color:white;cursor:pointer;margin-top:12px}.secondary{background:transparent;color:inherit}.confirm{font-size:12px}
 .notice{color:var(--muted);font-size:13px}.status{display:inline-block;padding:4px 8px;border:1px solid var(--border);border-radius:12px}
-</style></head><body><h1>Shopping Intelligence</h1><p>Companion app · development preview</p>
+</style></head><body><header class="brand"><img alt="" src="data:image/png;base64,"""+BRAND+""""><div><h1>Shopping Intelligence Companion</h1><p>Development preview</p></div></header>
 <section><strong>Local account management</strong><p>Retailer sign-in and automatic collection are not enabled. Your existing importer is unaffected.</p></section>
 <h2>Retailer accounts</h2>"""+("".join(cards) or "<p>No accounts configured for this Home Assistant user.</p>")+f"""
 <section><h2>Add account</h2><form method="post" action="./">
@@ -67,7 +69,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","no-referrer")
-        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
+        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(body)
     def identity(self):
