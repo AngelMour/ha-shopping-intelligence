@@ -2,7 +2,11 @@
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.helpers.entity import DeviceInfo
-from datetime import date
+from datetime import date, timedelta
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.helpers.entity import EntityCategory
+from .companion_health import read_health
+import logging
 from .const import DOMAIN, RETAILERS
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -11,6 +15,9 @@ async def async_setup_entry(hass, entry, async_add_entities):
     entities += [ShoppingSensor(coordinator, entry, "total_monthly_spending", "Total monthly spending", "total"), ShoppingSensor(coordinator, entry, "receipt_count", "Receipt count"), ShoppingSensor(coordinator, entry, "products_tracked", "Products tracked"), ShoppingSensor(coordinator, entry, "last_purchase", "Last purchase")]
     entities += [RecommendationSensor(coordinator, entry, household) for household in ("tulsa", "rexburg")]
     entities.append(SyncStatusSensor(coordinator, entry))
+    health = CompanionHealthCoordinator(hass, entry)
+    await health.async_refresh()
+    entities.append(CompanionHealthSensor(health, entry))
     async_add_entities(entities)
 
 class ShoppingSensor(CoordinatorEntity, SensorEntity):
@@ -102,3 +109,34 @@ class SyncStatusSensor(CoordinatorEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         return {"last_attempt": self._sync.get("last_attempt"), "last_success": self._sync.get("last_success")}
+
+
+class CompanionHealthCoordinator(DataUpdateCoordinator):
+    """Independent lightweight poll; no additional receipt database reads."""
+    def __init__(self, hass, entry):
+        super().__init__(hass, logging.getLogger(__name__), config_entry=entry,
+                         name="Shopping Companion health", update_interval=timedelta(minutes=1))
+
+    async def _async_update_data(self):
+        return await self.hass.async_add_executor_job(read_health)
+
+
+class CompanionHealthSensor(CoordinatorEntity, SensorEntity):
+    _attr_has_entity_name = True
+    _attr_name = "Walmart signed report"
+    _attr_icon = "mdi:shield-check-outline"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_walmart_signed_report"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Shopping Intelligence", manufacturer="Shopping Intelligence")
+
+    @property
+    def native_value(self):
+        return (self.coordinator.data or {}).get("status", "unverified")
+
+    @property
+    def extra_state_attributes(self):
+        data = self.coordinator.data or {}
+        return {key: data.get(key) for key in ("mqtt_status", "report_status", "received_at", "outcome", "discovered", "accepted", "unchanged", "failed")}
