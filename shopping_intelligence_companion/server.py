@@ -11,6 +11,8 @@ import os
 import ssl
 import json
 import sqlite3
+import tempfile
+import threading
 from transport_config import build_subscriber, save_credentials
 from connector_lab.contracts import Account
 from pairing import Pairing
@@ -52,7 +54,7 @@ def transport_status(user,account,latest=None):
     return "MQTT connected · signed report on record." if latest else "MQTT connected · awaiting signed reports."
 
 
-def health_snapshot(user):
+def health_snapshot(user=None, *, local_export=False):
     """Read-only, owner-scoped aggregate telemetry; never expose binding identifiers."""
     subscriber=MQTT_SUBSCRIBER
     result={"schema":1,"mqtt_status":"configuration_error" if MQTT_CONFIG_ERROR else "disabled",
@@ -60,7 +62,7 @@ def health_snapshot(user):
             "discovered":None,"accepted":None,"unchanged":None,"failed":None}
     if subscriber is None:
         return result
-    if subscriber.owner!=sha256(user.encode()).hexdigest():
+    if not local_export and subscriber.owner!=sha256(user.encode()).hexdigest():
         return result
     result["mqtt_status"]="connected" if subscriber.ready.is_set() else "disconnected"
     bindings=list(subscriber.receiver.bindings.values())
@@ -83,6 +85,29 @@ def health_snapshot(user):
     for field in ("outcome","discovered","accepted","unchanged","failed"):
         result[field]=latest["report"][field]
     return result
+
+def export_health(stop, target, interval=60):
+    """Opt-in aggregate snapshot on the HA host share; no credentials or account IDs."""
+    target=Path(target)
+    while not stop.is_set():
+        temp=None
+        try:
+            snapshot=health_snapshot(local_export=True)
+            snapshot["observed_at"]=datetime.now(timezone.utc).isoformat()
+            target.parent.mkdir(mode=0o755,parents=True,exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w",dir=target.parent,delete=False) as stream:
+                temp=Path(stream.name)
+                json.dump(snapshot,stream,separators=(",",":"))
+                stream.flush()
+                os.fsync(stream.fileno())
+            temp.chmod(0o644)
+            os.replace(temp,target)
+        except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
+            print("Health snapshot unavailable.",flush=True)
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+        stop.wait(interval)
 
 def page(rows,user,pairing=None):
     token=csrf(user)
@@ -266,9 +291,21 @@ if __name__=="__main__":
             MQTT_SUBSCRIBER.stop()
         MQTT_SUBSCRIBER=None
         print("MQTT configuration unavailable; manual interface remains active.",flush=True)
+    health_stop=threading.Event()
+    health_thread=None
+    try:
+        options=json.loads(Path("/data/options.json").read_text())
+        if options.get("health_export_enabled") is True:
+            health_thread=threading.Thread(target=export_health,args=(health_stop,Path("/share/shopping_intelligence/companion-health.json")),daemon=True)
+            health_thread.start()
+    except (OSError,ValueError):
+        print("Health export configuration unavailable.",flush=True)
     try:
         ThreadingHTTPServer(("0.0.0.0",8099),Handler).serve_forever()
     finally:
+        health_stop.set()
+        if health_thread is not None:
+            health_thread.join(timeout=15)
         if MQTT_SUBSCRIBER is not None:
             MQTT_SUBSCRIBER.stop()
 
