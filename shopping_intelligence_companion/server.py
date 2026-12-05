@@ -8,7 +8,8 @@ from pathlib import Path
 from secrets import token_bytes
 from urllib.parse import parse_qs
 import os
-from transport_config import build_subscriber
+import ssl
+from transport_config import build_subscriber, save_credentials
 from connector_lab.contracts import Account
 from pairing import Pairing
 from datetime import datetime, timezone
@@ -66,6 +67,14 @@ def page(rows,user,pairing=None):
                 setup+=f'<form method="post" action="./">{common}<button name="action" value="pair_challenge">Generate challenge</button></form><form method="post" action="./">{common}<label>Exporter proof<input name="response" maxlength="64" required autocomplete="off"></label><button name="action" value="pair_verify">Verify proof</button></form><form method="post" action="./">{common}<button class="secondary" name="action" value="pair_revoke">Revoke pairing</button></form>'
             setup+="</details>"
             if verified is not None:
+                owner=sha256(user.encode()).hexdigest()
+                stored=(DATA/owner/"mqtt"/account.account_key/"credentials.json").is_file()
+                setup+=f'<details><summary>Secure MQTT setup</summary><p>Account key: <code>{key}</code></p><p>Owner binding: <code>{owner}</code></p>'
+                if stored:
+                    setup+='<p>Dedicated credentials stored. Activation requires the app configuration and a restart.</p>'
+                else:
+                    setup+=f'<p>Copy the companion password and CA certificate from the private MQTT setup interface. Do not use retailer credentials.</p><form method="post" action="./">{common}<label>Dedicated companion password<input type="password" name="mqtt_password" maxlength="128" required autocomplete="new-password"></label><label>CA certificate<textarea name="mqtt_ca" maxlength="4096" required autocomplete="off"></textarea></label><button name="action" value="mqtt_import">Store MQTT credentials</button></form>'
+                setup+='</details>'
                 latest=pairing.latest_report(account)
                 setup+='<details><summary>Exporter reports (manual preview)</summary>'
                 if latest:
@@ -153,12 +162,16 @@ class Handler(BaseHTTPRequestHandler):
             store=self.store(user)
             if fields.get("action")=="add":
                 store.add_account(fields["retailer"],fields["household"],fields["label"])
-            elif fields.get("action") in {"pair_enroll","pair_challenge","pair_verify","pair_revoke","report_submit"}:
+            elif fields.get("action") in {"pair_enroll","pair_challenge","pair_verify","pair_revoke","report_submit","mqtt_import"}:
                 row=next((r for r in store.list_accounts() if r["account_key"]==fields.get("key")),None)
                 if not row:raise ValueError()
                 account=Account(row["retailer"],row["account_key"],row["household"])
                 pairing=Pairing(store)
                 action=fields["action"]
+                if action=="mqtt_import":
+                    if account.retailer!="walmart" or pairing.status(account)["last_verified"] is None:
+                        raise ValueError()
+                    save_credentials(DATA,sha256(user.encode()).hexdigest(),account.account_key,fields["mqtt_password"],fields["mqtt_ca"])
                 if action=="pair_enroll":
                     secret=pairing.enroll(account)
                     return self.send_page(200,f'<h1>Exporter enrollment</h1><p>Keep this secret private. Do not screenshot or send it to anyone.</p><p>Account key: <code>{escape(account.account_key)}</code></p><p>Enrollment secret: <code>{secret}</code></p><p><a href="./">Return to accounts</a></p>')
@@ -175,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not row:raise ValueError()
                 store.remove_account(Account(row["retailer"],row["account_key"],row["household"]))
             else:raise ValueError()
-        except (ValueError,KeyError,TypeError):
+        except (ValueError,KeyError,TypeError,OSError,ssl.SSLError):
             return self.send_page(400,"Invalid account request. Return to the preview and try again.")
         self.send_response(303)
         self.send_header("Location","./")
