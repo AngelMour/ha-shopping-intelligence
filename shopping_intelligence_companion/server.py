@@ -1,0 +1,120 @@
+"""Ingress-only account metadata preview. No retailer login, secrets or HA API."""
+from hashlib import sha256
+from hmac import compare_digest, digest
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from secrets import token_bytes
+from urllib.parse import parse_qs
+import os
+from connector_lab.contracts import Account
+from connector_lab.state_store import StateStore
+
+SUPERVISOR = "172.30.32.2"
+DATA = Path("/data/companion-preview")
+KEY = token_bytes(32)
+RETAILERS = {"walmart":"Walmart","costco":"Costco","sams_club":"Sam's Club"}
+HOUSEHOLDS = {"unknown":"Unassigned","tulsa":"Tulsa","rexburg":"Rexburg"}
+
+def csrf(user):
+    return digest(KEY,user.encode(),"sha256").hex()
+
+def page(rows,user):
+    token=csrf(user)
+    cards=[]
+    for row in rows:
+        label=escape(row["label"])
+        retailer=escape(RETAILERS.get(row["retailer"],row["retailer"]))
+        household=escape(HOUSEHOLDS.get(row["household"],row["household"]))
+        cards.append(f"""<article><div><strong>{label}</strong><p>{retailer} · {household}</p>
+        <p>Not connected · No collection configured</p></div>
+        <form method="post" action="./">
+        <input type="hidden" name="csrf" value="{token}">
+        <input type="hidden" name="action" value="remove">
+        <input type="hidden" name="key" value="{escape(row["account_key"])}">
+        <label class="confirm"><input type="checkbox" name="confirm" value="yes" required> Confirm removal</label>
+        <button class="secondary">Remove account</button></form></article>""")
+    return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shopping Intelligence Preview</title><style>
+:root{color-scheme:light dark;font:15px system-ui;--muted:#87919d;--border:#7f879544}
+body{max-width:760px;margin:0 auto;padding:24px}h1{font-size:25px;margin:0}h2{font-size:17px}
+p{margin:5px 0;color:var(--muted)}section,article{border:1px solid var(--border);border-radius:14px;padding:16px;margin:12px 0}
+article{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
+label{display:block;margin:12px 0 5px}select,input:not([type=checkbox]),button{font:inherit;padding:10px;border:1px solid var(--border);border-radius:9px;box-sizing:border-box}
+select,input:not([type=checkbox]){width:100%}button{background:#2879aa;color:white;cursor:pointer;margin-top:12px}.secondary{background:transparent;color:inherit}.confirm{font-size:12px}
+.notice{color:var(--muted);font-size:13px}.status{display:inline-block;padding:4px 8px;border:1px solid var(--border);border-radius:12px}
+</style></head><body><h1>Shopping Intelligence</h1><p>Companion app · development preview</p>
+<section><strong>Local account management</strong><p>Retailer sign-in and automatic collection are not enabled. Your existing importer is unaffected.</p></section>
+<h2>Retailer accounts</h2>"""+("".join(cards) or "<p>No accounts configured for this Home Assistant user.</p>")+f"""
+<section><h2>Add account</h2><form method="post" action="./">
+<input type="hidden" name="csrf" value="{token}"><input type="hidden" name="action" value="add">
+<label for="retailer">Retailer</label><select id="retailer" name="retailer">
+"""+ "".join(f'<option value="{k}">{escape(v)}</option>' for k,v in RETAILERS.items())+"""
+</select><label for="label">Account label (not email or password)</label>
+<input id="label" name="label" maxlength="80" required placeholder="Household shopping">
+<label for="household">Household</label><select id="household" name="household">"""+ "".join(f'<option value="{k}">{escape(v)}</option>' for k,v in HOUSEHOLDS.items())+"""
+</select><button>Add account</button></form></section>
+<p class="notice">Preview metadata is isolated per Home Assistant user. Removing an account removes preview metadata only; it does not revoke retailer access or delete purchase history.</p></body></html>"""
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):
+        pass
+    def send_page(self,status,body):
+        body=body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type","text/html; charset=utf-8")
+        self.send_header("Content-Length",str(len(body)))
+        self.send_header("Cache-Control","no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+    def identity(self):
+        user=self.headers.get("X-Remote-User-Id","")
+        if self.client_address[0]!=SUPERVISOR or not user or len(user)>128:
+            self.send_page(403,"Access denied")
+            return None
+        return user
+    def store(self,user):
+        return StateStore(DATA/sha256(user.encode()).hexdigest())
+    def do_GET(self):
+        user=self.identity()
+        if user is None:return
+        if self.path.split("?")[0]!="/":
+            return self.send_page(404,"Not found")
+        self.send_page(200,page(self.store(user).list_accounts(),user))
+    def do_POST(self):
+        user=self.identity()
+        if user is None:return
+        if self.path.split("?")[0]!="/":
+            return self.send_page(404,"Not found")
+        try:
+            length=int(self.headers.get("Content-Length","0"))
+            if not 0<length<=8192 or self.headers.get_content_type()!="application/x-www-form-urlencoded":
+                raise ValueError()
+            values=parse_qs(self.rfile.read(length).decode("utf-8"),max_num_fields=12,strict_parsing=True)
+            if any(len(v)!=1 for v in values.values()):
+                raise ValueError()
+            fields={k:v[0] for k,v in values.items()}
+            if not compare_digest(fields.get("csrf",""),csrf(user)):
+                return self.send_page(403,"Invalid request. Reload the page.")
+            store=self.store(user)
+            if fields.get("action")=="add":
+                store.add_account(fields["retailer"],fields["household"],fields["label"])
+            elif fields.get("action")=="remove" and fields.get("confirm")=="yes":
+                row=next((r for r in store.list_accounts() if r["account_key"]==fields.get("key")),None)
+                if not row:raise ValueError()
+                store.remove_account(Account(row["retailer"],row["account_key"],row["household"]))
+            else:raise ValueError()
+        except (ValueError,KeyError,TypeError):
+            return self.send_page(400,"Invalid account request. Return to the preview and try again.")
+        self.send_response(303)
+        self.send_header("Location","./")
+        self.send_header("Cache-Control","no-store")
+        self.end_headers()
+
+if __name__=="__main__":
+    os.umask(0o077)
+    DATA.mkdir(parents=True,exist_ok=True,mode=0o700)
+    ThreadingHTTPServer(("0.0.0.0",8099),Handler).serve_forever()
