@@ -9,6 +9,8 @@ from secrets import token_bytes
 from urllib.parse import parse_qs
 import os
 import ssl
+import json
+import sqlite3
 from transport_config import build_subscriber, save_credentials
 from connector_lab.contracts import Account
 from pairing import Pairing
@@ -48,6 +50,39 @@ def transport_status(user,account,latest=None):
     if not subscriber.ready.is_set():
         return "MQTT disconnected · reconnecting."
     return "MQTT connected · signed report on record." if latest else "MQTT connected · awaiting signed reports."
+
+
+def health_snapshot(user):
+    """Read-only, owner-scoped aggregate telemetry; never expose binding identifiers."""
+    subscriber=MQTT_SUBSCRIBER
+    result={"schema":1,"mqtt_status":"configuration_error" if MQTT_CONFIG_ERROR else "disabled",
+            "report_status":"unverified","received_at":None,"outcome":None,
+            "discovered":None,"accepted":None,"unchanged":None,"failed":None}
+    if subscriber is None:
+        return result
+    if subscriber.owner!=sha256(user.encode()).hexdigest():
+        return result
+    result["mqtt_status"]="connected" if subscriber.ready.is_set() else "disconnected"
+    bindings=list(subscriber.receiver.bindings.values())
+    if len(bindings)!=1:
+        return result
+    account,pairing=bindings[0]
+    try:
+        if pairing.status(account)["last_verified"] is None:
+            result["report_status"]="pairing_required"
+            return result
+        latest=pairing.latest_report(account)
+    except (ValueError,OSError,sqlite3.Error):
+        result["report_status"]="storage_unavailable"
+        return result
+    if latest is None:
+        result["report_status"]="awaiting_report"
+        return result
+    result["report_status"]="accepted"
+    result["received_at"]=datetime.fromtimestamp(latest["received"],timezone.utc).isoformat()
+    for field in ("outcome","discovered","accepted","unchanged","failed"):
+        result[field]=latest["report"][field]
+    return result
 
 def page(rows,user,pairing=None):
     token=csrf(user)
@@ -144,6 +179,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         user=self.identity()
         if user is None:return
+        if self.path=="/health":
+            body=json.dumps(health_snapshot(user),separators=(",",":")).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type","application/json; charset=utf-8")
+            self.send_header("Cache-Control","no-store")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Content-Length",str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.split("?")[0]!="/":
             return self.send_page(404,"Not found")
         store=self.store(user)
