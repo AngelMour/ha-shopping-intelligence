@@ -2,6 +2,7 @@
 import voluptuous as vol
 from homeassistant.const import Platform
 from homeassistant.core import SupportsResponse
+from homeassistant.util import dt as dt_util
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from .const import DOMAIN, RETAILERS
@@ -57,6 +58,20 @@ async def async_setup_entry(hass, entry):
         }),
         supports_response=SupportsResponse.ONLY,
     )
+    async def get_recommendations(call):
+        return await hass.async_add_executor_job(
+            coordinator.store.recommendations, call.data["household"],
+            dt_util.now().date().isoformat(), call.data["limit"]
+        )
+
+    async_register_admin_service(
+        hass, DOMAIN, "get_recommendations", get_recommendations,
+        schema=vol.Schema({
+            vol.Required("household"): vol.In(("tulsa", "rexburg")),
+            vol.Optional("limit", default=20): vol.All(int, vol.Range(min=1, max=100)),
+        }),
+        supports_response=SupportsResponse.ONLY,
+    )
     return True
 
 async def async_unload_entry(hass, entry):
@@ -64,5 +79,6 @@ async def async_unload_entry(hass, entry):
         hass.services.async_remove(DOMAIN, "import_receipt")
         hass.services.async_remove(DOMAIN, "delete_receipt")
         hass.services.async_remove(DOMAIN, "lookup_receipt")
+        hass.services.async_remove(DOMAIN, "get_recommendations")
         return True
     return False
