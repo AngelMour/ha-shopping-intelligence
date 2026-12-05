@@ -43,7 +43,9 @@ jobs:
         run: |
           set -eu
           dir=$(mktemp -d)
-          trap 'docker rm -f si-migration-test >/dev/null 2>&1 || true; sudo rm -rf "$dir"' EXIT
+          trap 'docker logs si-migration-test 2>&1 || true; docker rm -f si-migration-test >/dev/null 2>&1 || true; sudo rm -rf "$dir"' EXIT
+          # Match the Supervisor data mount: service user can traverse /data.
+          chmod 755 "$dir"
           key=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           python3 tools/provision-mqtt.py --destination "$dir/provisioned" --hostname localhost --account-key "$key"
           printf 'user exporter_%s\ntopic write shopping-intelligence/v1/%s/report\nuser companion\ntopic read shopping-intelligence/v1/%s/report\n' "$key" "$key" "$key" > "$dir/provisioned/broker/acl"
@@ -52,6 +54,7 @@ jobs:
           docker run -d --name si-migration-test -v "$dir:/data" si-mqtt-package:test
           for i in $(seq 1 20); do
             if docker exec si-migration-test python3 -c 'import socket; s=socket.create_connection(("127.0.0.1",8883),1); s.close()'; then break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' si-migration-test)" != true ]; then exit 1; fi
             sleep 1
           done
           docker exec si-migration-test python3 -c 'import socket; s=socket.create_connection(("127.0.0.1",8883),1); s.close()'
