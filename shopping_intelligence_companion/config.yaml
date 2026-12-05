@@ -17,6 +17,10 @@ panel_admin: true
 map:
   - share:rw
 options:
+  review_enabled: false
+  review_owner: ""
+  review_url: ""
+  review_token: ""
   health_export_enabled: false
   mqtt_enabled: false
   mqtt_host: ""
@@ -24,6 +28,10 @@ options:
   mqtt_owner: ""
   mqtt_account_key: ""
 schema:
+  review_enabled: bool
+  review_owner: str
+  review_url: str
+  review_token: password
   health_export_enabled: bool
   mqtt_enabled: bool
   mqtt_host: str
