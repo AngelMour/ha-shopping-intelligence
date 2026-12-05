@@ -1,23 +1,25 @@
 # Shopping Intelligence for Home Assistant
 
-**0.1.0-alpha.2 — local-import foundation; not production ready.**
+**0.2.0-alpha.6 — experimental local purchase intelligence; not production ready.**
 
-This independent project aims to use household purchase history from Walmart, Costco and Sam's Club to provide replenishment suggestions. It is not affiliated with these retailers. This alpha does not log in to retailer accounts or automatically retrieve orders. It imports normalized itemized receipts via an administrative action and exposes aggregate sensors. No shopping list changes are performed.
+This independent project aims to use household purchase history from Walmart, Costco and Sam's Club to provide replenishment suggestions. It is not affiliated with these retailers. The core integration does not itself log in to retailer accounts. An experimental separate Windows bridge supports user-authorized Walmart invoice collection and scheduled receipt imports. The integration imports normalized itemized receipts via an administrative action, exposes aggregate sensors, and provides household-specific purchase-cycle recommendations and persistent dismissals. Imports and recommendations do not automatically modify shopping lists.
 
 ## Developer installation
 
-Use a disposable Home Assistant test instance first. Copy `custom_components/shopping_intelligence` to the instance's `custom_components/` directory, restart the test instance, then add Shopping Intelligence in Settings > Devices & services. This code has not been validated against a running Home Assistant instance. Review the integration before installing on production. Use the `shopping_intelligence.import_receipt` action with the synthetic example in `examples/receipt.yaml`. Importing the same retailer and receipt ID replaces that receipt and its lines. Refresh the local summary using the provided button. No network connection is required by this alpha.
+Use a disposable Home Assistant test instance first. Copy `custom_components/shopping_intelligence` to the instance's `custom_components/` directory, restart the test instance, then add Shopping Intelligence in Settings > Devices & services. The Walmart bridge and core integration have been exercised on a running Home Assistant instance, but broader clean-install and automated integration testing remain outstanding. Review the integration before installing on production. Use the `shopping_intelligence.import_receipt` action with the synthetic example in `examples/receipt.yaml`. Importing the same retailer and receipt ID replaces that receipt and its lines. Refresh the local summary using the provided button. No network connection is required by this alpha.
 
 Database: `shopping_intelligence/purchases.sqlite3` within the HA config directory. Removing the integration does not delete the database. Back it up separately if needed. Keep purchase information private; never commit real receipts, browser sessions or credentials. USD only; receipt totals include any taxes/discounts recorded in the supplied total. Returns, cross-store product matching, authentication, and receipt-specific validation are future work. Product counts currently use normalized exact names, not UPC matching. Empty totals mean no imported records, not verified zero retailer spending.
 
 ## Roadmap
 
-1. Test setup, unload, service permissions and sensors on a development HA instance.
-2. Verify Walmart receipt access using user-authorized supported methods; add a tested connector or manual import adapter. Do not bypass CAPTCHA or retailer access controls.
-3. Repeat for Costco and Sam's Club. Keep authentication optional and separate from the database.
-4. Validate product identity, unit quantities, returns and duplicate transactions.
-5. Generate conservative replenishment suggestions with approval before shopping list changes.
-6. Add dashboard summaries and optional Alexa synchronization; never place orders.
+The approved next direction is a [local-first retailer account connector architecture](docs/retailer-connectors.md). Preserve the existing Walmart Windows bridge as a migration fallback. Consumer sign-in and retailer collection capabilities must be verified separately for each retailer.
+
+1. Define an independent adapter contract, synthetic test fixtures and a test-only job runner.
+2. Wrap the existing Walmart bridge and verify receipt and synchronization parity.
+3. Evaluate a local companion app and user-controlled authentication, including MFA, session expiry and reconnect.
+4. Add guided account configuration, household assignment and retention controls.
+5. Independently evaluate Costco and Sam's Club before implementing supported collection paths.
+6. Validate deduplication, refunds, recovery, privacy, security and clean-install behavior before public release.
 
 ## Tests
 
