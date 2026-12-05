@@ -30,6 +30,13 @@ function decode(r){if(r.isError)throw new Error("Tool reported error; check exte
 // Audit only: no receipt values printed, no writes.
 function records(x){if(Array.isArray(x))return x.filter(v=>v&&typeof v==="object"&&("invoice" in v||"summary" in v));if(x&&typeof x==="object"){for(const v of Object.values(x)){const a=records(v);if(a.length)return a;}}return [];}
 function cents(s){const t=String(s??"").trim().replace(/[$,]/g,"");if(!/^\d+(\.\d{1,2})?$/.test(t))return null;return Math.round(Number(t)*100);}
+// Classify only explicit city/state/ZIP evidence; never transmit address.
+function household(i){
+ const a=String(i.addressLine||i.address||"");
+ const t=/\bTulsa\s*,?\s*(?:OK|Oklahoma)\s+741\d{2}\b/i.test(a);
+ const r=/\bRexburg\s*,?\s*(?:ID|Idaho)\s+83440\b/i.test(a);
+ return t===r?"unknown":t?"tulsa":"rexburg";
+}
 function normalize(o){
  const i=o.invoice;if(!i||!Array.isArray(i.items))return {skip:"missing_invoice"};
  const status=String(i.orderStatus||o.summary?.status||"");
@@ -48,7 +55,7 @@ function normalize(o){
  items.push({line_id:String(index+1),product:p.productName,quantity:String(qty),amount:(amount/100).toFixed(2),product_id:String(p.usItemId??""),unit_price:cents(p.unitPrice)===null?null:(cents(p.unitPrice)/100).toFixed(2)});
  }
  if(!items.length)return {skip:"empty_invoice"};
- return {receipt:{retailer:"walmart",receipt_id:id,purchased:date,total:(total/100).toFixed(2),items},excluded};
+ return {receipt:{retailer:"walmart",receipt_id:id,purchased:date,total:(total/100).toFixed(2),household:household(i),items},excluded};
 }
 try{
  await request("initialize",{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"shopping-intelligence-preview",version:"0.1.0"}});
@@ -71,10 +78,13 @@ try{
  const r=decode(await request("tools/call",{name:"export_orders",arguments:{provider:"WALMART_US",includeInvoices:true,limit:50,offset}}));
  const rows=records(r);
  if(!rows.length){if(offset===0)throw new Error("No recognized invoice records in export.");break;}
- for(const o of rows){stats.records++;const n=normalize(o);if(n.skip){stats.skipped[n.skip]=(stats.skipped[n.skip]??0)+1;continue;}if(seen.has(n.receipt.receipt_id)){stats.duplicateIds++;continue;}seen.add(n.receipt.receipt_id);receipts.push({...n.receipt,household:"unknown"});stats.eligible++;stats.lines+=n.receipt.items.length;stats.linesWithProductId+=n.receipt.items.filter(p=>p.product_id).length;stats.excludedLines+=n.excluded;}
+ for(const o of rows){stats.records++;const n=normalize(o);if(n.skip){stats.skipped[n.skip]=(stats.skipped[n.skip]??0)+1;continue;}if(seen.has(n.receipt.receipt_id)){stats.duplicateIds++;continue;}seen.add(n.receipt.receipt_id);receipts.push(n.receipt);stats.eligible++;stats.lines+=n.receipt.items.length;stats.linesWithProductId+=n.receipt.items.filter(p=>p.product_id).length;stats.excludedLines+=n.excluded;}
  console.log("Audited records:",stats.records);
  if(rows.length<50)break;
  }
+ const households={tulsa:0,rexburg:0,unknown:0};
+ for(const receipt of receipts)households[receipt.household]++;
+ console.log("Household counts:",JSON.stringify(households));
  console.log("Import readiness:",JSON.stringify(stats,null,2));
  if(!write){console.log("Preview complete. Nothing imported or saved.");}
  else {
@@ -83,7 +93,7 @@ try{
  const selected=mode[0]==="--one"?receipts.slice(0,1):receipts;
  let count=0;
  for(const receipt of selected){await send(receipt);count++;console.log("Accepted by Home Assistant:",count,"/",selected.length);}
- console.log("Import complete:",count,"receipts. Household labels remain unknown.");
+ console.log("Import complete:",count,"receipts. Household labels applied from explicit address evidence.");
  }
 }catch(e){console.error("Import stopped:",e.message);process.exitCode=1;}
 finally{rl.close();child.stdin.end();child.kill();}
