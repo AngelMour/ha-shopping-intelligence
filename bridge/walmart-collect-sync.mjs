@@ -103,6 +103,7 @@ function normalize(o){
  if(!items.length)return {skip:"empty_invoice"};
  return {receipt:{retailer:"walmart",receipt_id:id,purchased:date,total:(total/100).toFixed(2),household:household(i),items},excluded};
 }
+const telemetry={outcome:"transient_error",discovered:0,accepted:0,unchanged:0,failed:0};
 try{
  await request("initialize",{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"shopping-intelligence-preview",version:"0.1.0"}});
  child.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
@@ -116,7 +117,7 @@ try{
    }catch{}
    await new Promise(resolve=>setTimeout(resolve,2000));
  }
- if(!connected)throw new Error("Extension did not connect. Open its settings and verify AI access, port 8924 and pairing token.");
+ if(!connected){telemetry.outcome="reconnect_required";throw new Error("Extension did not connect. Open its settings and verify AI access, port 8924 and pairing token.");}
  console.log(new Date().toISOString(),"Extension connected.");
  if(collect){
    const call=async(name,args={})=>decode(await request("tools/call",{name,arguments:args}));
@@ -177,14 +178,16 @@ try{
 
  const stats={records:0,eligible:0,lines:0,linesWithProductId:0,excludedLines:0,skipped:{},duplicateIds:0};
  const seen=new Set(); const receipts=[];
+ let inventoryComplete=false;
  for(let offset=0;offset<10000;offset+=50){
  const r=decode(await request("tools/call",{name:"export_orders",arguments:{provider:"WALMART_US",includeInvoices:true,limit:50,offset}}));
  const rows=records(r);
- if(!rows.length){if(offset===0)throw new Error("No recognized invoice records in export.");break;}
+ if(!rows.length){if(offset===0)throw new Error("No recognized invoice records in export.");inventoryComplete=true;break;}
  for(const o of rows){stats.records++;const n=normalize(o);if(n.skip){stats.skipped[n.skip]=(stats.skipped[n.skip]??0)+1;continue;}if(seen.has(n.receipt.receipt_id)){stats.duplicateIds++;continue;}seen.add(n.receipt.receipt_id);if(auditHouseholds)countAudit(o,n.receipt);receipts.push(n.receipt);stats.eligible++;stats.lines+=n.receipt.items.length;stats.linesWithProductId+=n.receipt.items.filter(p=>p.product_id).length;stats.excludedLines+=n.excluded;}
  console.log("Audited records:",stats.records);
- if(rows.length<50)break;
+ if(rows.length<50){inventoryComplete=true;break;}
  }
+ if(!inventoryComplete)throw new Error("Export inventory exceeded scan limit; refusing partial inventory import.");
  const households={tulsa:0,rexburg:0,unknown:0};
  for(const receipt of receipts)households[receipt.household]++;
  console.log("Household counts:",JSON.stringify(households));
@@ -198,9 +201,13 @@ try{
  const selected=mode[0]==="--one"?receipts.slice(0,1):mode[0]==="--changed"?receipts.filter(r=>checkpoint.entries[digest(r.receipt_id)]!==digest(r)):receipts;
  console.log("Receipts requiring transfer:",selected.length,"of",receipts.length);
  let count=0;
- for(const receipt of selected){await send(receipt);checkpoint.entries[digest(receipt.receipt_id)]=digest(receipt);checkpoint.save();count++;console.log("Accepted by Home Assistant:",count,"/",selected.length);}
+ // Report only eligible distinct receipts; excluded and unsupported records are not claimed as imports.
+ telemetry.discovered=mode[0]==="--changed"?receipts.length:selected.length;
+ telemetry.unchanged=mode[0]==="--changed"?receipts.length-selected.length:0;
+ for(const receipt of selected){try{await send(receipt);}catch(e){telemetry.failed++;throw e;}telemetry.accepted++;checkpoint.entries[digest(receipt.receipt_id)]=digest(receipt);checkpoint.save();count++;console.log("Accepted by Home Assistant:",count,"/",selected.length);}
+ telemetry.outcome="complete";
  console.log("Import complete:",count,"receipts. Household labels applied from explicit address evidence.");
  console.log(new Date().toISOString(),"Workflow completed successfully.");
  }
-}catch(e){console.error("Import stopped:",e.message);process.exitCode=1;}
-finally{for(const p of pending.values())clearTimeout(p.timer);pending.clear();rl.close();child.stdin.end();child.kill();}
+}catch(e){if(telemetry.discovered>0)telemetry.outcome="partial";console.error("Import stopped:",e.message);process.exitCode=1;}
+finally{if(write)console.log("SI_SYNC_REPORT "+JSON.stringify(telemetry));for(const p of pending.values())clearTimeout(p.timer);pending.clear();rl.close();child.stdin.end();child.kill();}

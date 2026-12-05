@@ -56,6 +56,48 @@ $code=1
 function Note($message) {
   Add-Content -Path $launcherLog -Value ([DateTime]::UtcNow.ToString('o')+' '+$message)
 }
+function Send-SignedSyncReport([int]$CollectionCode) {
+  # Presence of this local configuration is explicit opt-in after account verification.
+  $reportConfig=Join-Path $dir 'signed-report.json'
+  if (!(Test-Path -LiteralPath $reportConfig)) { Note 'Signed reporting not configured; existing workflow retained.'; return }
+  $settings=Get-Content -LiteralPath $reportConfig -Raw | ConvertFrom-Json
+  if ($settings.accountVerified -ne $true -or $settings.accountKey -cnotmatch '^[0-9a-f]{32}$' -or !$settings.brokerHost -or $settings.brokerPort -lt 1 -or $settings.brokerPort -gt 65535) { throw 'Signed report configuration invalid or account not verified' }
+  $lab=Join-Path $HOME 'ShoppingIntelligenceLab'
+  $signer=Join-Path $lab 'exporter-pairing.ps1'
+  $publisher=Join-Path $lab 'publish-report.py'
+  $python=Join-Path $lab '.mqtt-venv\Scripts\python.exe'
+  $ca=Join-Path $lab 'mqtt-ca.crt'
+  foreach ($path in @($signer,$publisher,$python,$ca)) { if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Signed reporting dependency missing' } }
+  $report=@{outcome='transient_error';discovered=0;accepted=0;unchanged=0;failed=0}
+  $lines=@()
+  if (Test-Path -LiteralPath $log) { $lines=@(Get-Content -LiteralPath $log | Where-Object { $_.StartsWith('SI_SYNC_REPORT ') }) }
+  if ($lines.Count -gt 1) { throw 'Ambiguous sync telemetry' }
+  if ($lines.Count -eq 1) {
+    $candidate=$lines[0].Substring(15) | ConvertFrom-Json
+    if ($candidate.outcome -cnotin @('complete','partial','reconnect_required','transient_error','unsupported')) { throw 'Invalid telemetry outcome' }
+    foreach ($name in @('discovered','accepted','unchanged','failed')) {
+      $v=$candidate.$name
+      if (($v -isnot [int] -and $v -isnot [long]) -or $v -lt 0 -or $v -gt 1000000) { throw 'Invalid telemetry count' }
+      $report[$name]=[int]$v
+    }
+    $report.outcome=$candidate.outcome
+  }
+  if ($report.accepted+$report.unchanged+$report.failed -gt $report.discovered) { throw 'Inconsistent telemetry' }
+  if ($CollectionCode -eq 0 -and $report.outcome -ne 'complete') { throw 'Successful collection lacks complete telemetry' }
+  if ($CollectionCode -ne 0 -and $report.outcome -eq 'complete') { $report.outcome='partial' }
+  # Keep unrelated credentials out of the report publisher environment.
+  Remove-Item Env:SHOPPING_HA_TOKEN,Env:WALMART_INVOICE_MCP_TOKEN,Env:SHOPPING_HA_URL -ErrorAction SilentlyContinue
+  $signed=@(& $signer -Action Report -AccountKey $settings.accountKey -Outcome $report.outcome -Discovered $report.discovered -Accepted $report.accepted -Unchanged $report.unchanged -Failed $report.failed)
+  if ($signed.Count -ne 2) { throw 'Signer did not return a report envelope' }
+  $previousEncoding=$OutputEncoding
+  try {
+    $OutputEncoding=New-Object System.Text.UTF8Encoding($false)
+    $reply=$signed | & $python $publisher --host $settings.brokerHost --port $settings.brokerPort --ca $ca --username ("exporter_"+$settings.accountKey) --account-key $settings.accountKey --stored-password --require-companion-ack
+    if ($LASTEXITCODE -ne 0) { throw 'Companion acknowledgment not confirmed' }
+  } finally { $OutputEncoding=$previousEncoding }
+  Note 'Signed sync report acknowledged by Companion.'
+}
+
 try {
   Note 'Starting scheduled collection.'
   if (Get-NetTCPConnection -LocalPort 8924 -State Listen -ErrorAction SilentlyContinue) { throw 'Relay port already occupied' }
@@ -104,6 +146,7 @@ try {
   Note 'Launcher failed before completion (check relay port, script and Windows permissions).'
   $code=1
 } finally {
+  $collectionCode=$code
   try {
     if ($code -eq 0) { $status='ok' } else { $status='failed' }
     $base=[Uri]$env:SHOPPING_HA_URL
@@ -115,6 +158,12 @@ try {
   } catch {
     Note 'Home Assistant heartbeat delivery failed.'
     if ($code -eq 0) { $code=2 }
+  }
+  try {
+    Send-SignedSyncReport $collectionCode
+  } catch {
+    Note 'Signed report delivery or validation failed.'
+    if ($code -eq 0) { $code=4 }
   }
   try {
     $summary=Join-Path $dir 'last-sync.log'
