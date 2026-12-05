@@ -1,0 +1,104 @@
+"""Exercise the narrow review endpoint with a temporary receipt store.
+
+Home Assistant's view adapter is stubbed; this is not a live HA HTTP test.
+"""
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import AsyncMock, patch
+
+ROOT = Path(__file__).resolve().parents[1] / "custom_components/shopping_intelligence"
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+database = load("review_test_database", ROOT / "database.py")
+
+class View:
+    def json(self, data, status_code=200):
+        return types.SimpleNamespace(data=data, status=status_code, headers={})
+
+with patch.dict(sys.modules, {
+    "homeassistant": types.ModuleType("homeassistant"),
+    "homeassistant.components": types.ModuleType("homeassistant.components"),
+    "homeassistant.components.http": types.SimpleNamespace(HomeAssistantView=View),
+    "aiohttp": types.SimpleNamespace(web=object()),
+}):
+    api = load("review_test_api", ROOT / "review_api.py")
+
+class ReviewEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = database.PurchaseStore(str(Path(self.tmp.name) / "receipts.sqlite"))
+        self.store.import_receipt(dict(retailer="walmart", receipt_id="synthetic", purchased="2026-12-01",
+            total="3.49", items=[dict(line_id="1", product="Milk", quantity="1", amount="3.49")]))
+        self.token, fingerprint = api.new_token()
+        self.entry = types.SimpleNamespace(options={api.TOKEN_HASH:fingerprint})
+        self.coordinator = types.SimpleNamespace(store=self.store, async_request_refresh=AsyncMock())
+        self.hass = types.SimpleNamespace(data={api.DOMAIN:{api.ACTIVE:(self.entry,self.coordinator)}},
+            async_add_executor_job=self.execute)
+        self.view = api.HouseholdReviewView()
+        self.review = {"operation":"review","household":"unknown","offset":0,"limit":20}
+        self.assignment = {"operation":"assign","retailer":"walmart","receipt_id":"synthetic",
+            "household":"tulsa","expected_household":"unknown","confirm":True}
+
+    async def execute(self, fn, *args):
+        return fn(*args)
+
+    async def request(self, payload, token=None, length=None, content_type="application/json"):
+        raw = json.dumps(payload)
+        request = types.SimpleNamespace(app={"hass":self.hass},
+            headers={"Authorization":"Bearer "+(self.token if token is None else token)},
+            content_type=content_type, content_length=len(raw) if length is None else length,
+            json=AsyncMock(return_value=payload))
+        return await self.view.post(request)
+
+    async def test_disabled_and_revoked(self):
+        self.entry.options.clear()
+        self.assertEqual((await self.request(self.review)).status,403)
+        self.assertEqual((await self.request(self.assignment)).status,403)
+        self.assertEqual(self.store.household_review()["counts"]["unknown"],1)
+
+    async def test_invalid_token_and_rotation(self):
+        for invalid in ("", "x"*64, "0"*64):
+            self.assertEqual((await self.request(self.review,invalid)).status,403)
+        token,fingerprint = api.new_token()
+        self.entry.options[api.TOKEN_HASH]=fingerprint
+        self.assertEqual((await self.request(self.review)).status,403)
+        self.assertEqual((await self.request(self.review,token)).status,200)
+
+    async def test_lifecycle_and_restore(self):
+        response=await self.request(self.review)
+        self.assertEqual(response.status,200)
+        self.assertEqual(response.headers["Cache-Control"],"no-store")
+        self.assertEqual(response.data["counts"]["unknown"],1)
+        self.assertEqual((await self.request(self.assignment)).status,200)
+        self.assertEqual((await self.request(self.assignment)).status,400)
+        result=await self.request(dict(self.review,household="tulsa"))
+        self.assertTrue(result.data["receipts"][0]["manual_override"])
+        self.assertEqual((await self.request(dict(self.assignment,household="restore_source",expected_household="tulsa"))).status,200)
+        self.assertEqual(self.store.household_review()["counts"]["unknown"],1)
+        self.assertEqual(self.coordinator.async_request_refresh.await_count,2)
+
+    async def test_reject_outside_capability(self):
+        for payload in ({"operation":"delete"},dict(self.assignment,confirm=False),
+                        dict(self.assignment,confirm=1),dict(self.assignment,retailer="other"),
+                        dict(self.assignment,extra="not_allowed"),dict(self.review,limit=101),
+                        dict(self.review,offset=-1),dict(self.review,household="other")):
+            self.assertEqual((await self.request(payload)).status,400)
+        self.assertEqual((await self.request(self.review,length=4097)).status,400)
+        self.assertEqual((await self.request(self.review,content_type="text/plain")).status,400)
+        self.assertEqual(self.store.household_review()["counts"]["unknown"],1)
+        self.coordinator.async_request_refresh.assert_not_awaited()
+
+    async def test_unloaded(self):
+        self.hass.data.clear()
+        self.assertEqual((await self.request(self.review)).status,503)

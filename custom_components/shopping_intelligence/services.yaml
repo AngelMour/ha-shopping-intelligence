@@ -115,3 +115,64 @@ restore_recommendations:
       selector:
         select:
           options: [tulsa, rexburg]
+
+household_review:
+  name: Review household receipts
+  description: Administrator-only review queue with aggregate household counts and paginated household receipt metadata.
+  fields:
+    household:
+      default: unknown
+      selector:
+        select:
+          options: [unknown, tulsa, rexburg]
+    limit:
+      default: 25
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 1
+          mode: box
+    offset:
+      default: 0
+      selector:
+        number:
+          min: 0
+          step: 1
+          mode: box
+set_receipt_household:
+  name: Correct receipt household
+  description: Save or restore an exact receipt household assignment without altering retailer data. Requires administrator access and confirmation.
+  fields:
+    retailer:
+      required: true
+      selector:
+        select:
+          options: [walmart, costco, sams_club]
+    receipt_id:
+      required: true
+      selector:
+        text:
+    household:
+      required: true
+      selector:
+        select:
+          options: [tulsa, rexburg, unknown, restore_source]
+    expected_household:
+      required: true
+      selector:
+        select:
+          options: [tulsa, rexburg, unknown]
+    confirm:
+      required: true
+      selector:
+        boolean:
+
+configure_household_review:
+  name: Configure Companion household review
+  description: Enable and rotate the dedicated capability or revoke it. Keep returned token private.
+  fields:
+    enabled:
+      required: true
+      selector:
+        boolean:

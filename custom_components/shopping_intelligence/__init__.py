@@ -7,6 +7,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from .const import DOMAIN, RETAILERS
 from .coordinator import ShoppingCoordinator
+from .review_api import HouseholdReviewView, ACTIVE, REGISTERED, TOKEN_HASH, new_token
 
 PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
 
@@ -58,6 +59,48 @@ async def async_setup_entry(hass, entry):
         }),
         supports_response=SupportsResponse.ONLY,
     )
+    async def household_review(call):
+        return await hass.async_add_executor_job(
+            coordinator.store.household_review, call.data["limit"], call.data["offset"], call.data["household"]
+        )
+
+    async_register_admin_service(
+        hass, DOMAIN, "household_review", household_review,
+        schema=vol.Schema({
+            vol.Optional("limit", default=25): vol.All(int, vol.Range(min=1, max=100)),
+            vol.Optional("offset", default=0): vol.All(int, vol.Range(min=0)),
+            vol.Optional("household", default="unknown"): vol.In(("tulsa", "rexburg", "unknown")),
+        }),
+        supports_response=SupportsResponse.ONLY,
+    )
+
+    async def set_receipt_household(call):
+        data = call.data
+        if not data["confirm"]:
+            raise HomeAssistantError("Explicit confirmation is required")
+        household = None if data["household"] == "restore_source" else data["household"]
+        try:
+            result = await hass.async_add_executor_job(
+                coordinator.store.set_household_override, data["retailer"],
+                data["receipt_id"], household, data["expected_household"]
+            )
+        except ValueError as exc:
+            raise HomeAssistantError("Receipt missing or classification changed; review again") from exc
+        await coordinator.async_request_refresh()
+        return result
+
+    async_register_admin_service(
+        hass, DOMAIN, "set_receipt_household", set_receipt_household,
+        schema=vol.Schema({
+            vol.Required("retailer"): vol.In(RETAILERS),
+            vol.Required("receipt_id"): vol.All(str, vol.Length(min=1, max=128)),
+            vol.Required("household"): vol.In(("tulsa", "rexburg", "unknown", "restore_source")),
+            vol.Required("expected_household"): vol.In(("tulsa", "rexburg", "unknown")),
+            vol.Required("confirm"): bool,
+        }),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
     async def get_recommendations(call):
         return await hass.async_add_executor_job(
             coordinator.store.recommendations, call.data["household"],
@@ -114,13 +157,39 @@ async def async_setup_entry(hass, entry):
 
     async_register_admin_service(hass, DOMAIN, "restore_recommendations", restore_recommendations,
         schema=vol.Schema({vol.Required("household"): vol.In(("tulsa", "rexburg"))}))
+    async def configure_household_review(call):
+        options = dict(entry.options)
+        if call.data["enabled"]:
+            token, fingerprint = new_token()
+            options[TOKEN_HASH] = fingerprint
+            result = {"enabled": True, "review_token": token}
+        else:
+            options.pop(TOKEN_HASH, None)
+            result = {"enabled": False}
+        hass.config_entries.async_update_entry(entry, options=options)
+        return result
+
+    async_register_admin_service(
+        hass, DOMAIN, "configure_household_review", configure_household_review,
+        schema=vol.Schema({vol.Required("enabled"): bool}),
+        supports_response=SupportsResponse.ONLY,
+    )
+    state = hass.data.setdefault(DOMAIN, {})
+    if not state.get(REGISTERED):
+        hass.http.register_view(HouseholdReviewView())
+        state[REGISTERED] = True
+    state[ACTIVE] = (entry, coordinator)
     return True
 
 async def async_unload_entry(hass, entry):
     if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        hass.data.get(DOMAIN, {}).pop(ACTIVE, None)
+        hass.services.async_remove(DOMAIN, "configure_household_review")
         hass.services.async_remove(DOMAIN, "import_receipt")
         hass.services.async_remove(DOMAIN, "delete_receipt")
         hass.services.async_remove(DOMAIN, "lookup_receipt")
+        hass.services.async_remove(DOMAIN, "household_review")
+        hass.services.async_remove(DOMAIN, "set_receipt_household")
         hass.services.async_remove(DOMAIN, "get_recommendations")
         hass.services.async_remove(DOMAIN, "record_sync")
         hass.services.async_remove(DOMAIN, "dismiss_recommendation")
