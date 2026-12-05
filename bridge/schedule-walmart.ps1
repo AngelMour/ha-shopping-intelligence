@@ -42,50 +42,86 @@ function Reveal([Security.SecureString]$s) {
   $p = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
   try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($p) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($p) }
 }
+$mutex = New-Object System.Threading.Mutex($false, 'Local\ShoppingIntelligenceWalmartSync')
+$locked=$false
+try { $locked=$mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $locked=$true }
+if (!$locked) { $mutex.Dispose(); exit 3 }
+$runId=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
+$runDir=Join-Path $dir 'runs'
+New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+$log=Join-Path $runDir ($runId+'.log')
+$errLog=Join-Path $runDir ($runId+'.error.log')
+$launcherLog=Join-Path $runDir ($runId+'.launcher.log')
 $code=1
+function Note($message) {
+  Add-Content -Path $launcherLog -Value ([DateTime]::UtcNow.ToString('o')+' '+$message)
+}
 try {
+  Note 'Starting scheduled collection.'
+  if (Get-NetTCPConnection -LocalPort 8924 -State Listen -ErrorAction SilentlyContinue) { throw 'Relay port already occupied' }
   $env:SHOPPING_HA_URL=$cfg.Url
   $env:SHOPPING_HA_TOKEN=Reveal $cfg.HA
   $env:WALMART_INVOICE_MCP_TOKEN=Reveal $cfg.Walmart
   $node=(Get-Content (Join-Path $dir 'node-path.txt') -Raw).Trim()
-  $log=Join-Path $dir 'last-sync.log'
-  # Windows PowerShell 5.1 treats redirected native stderr as error records.
-  # Use process-level redirection and check the actual Node exit code.
-  $errLog=Join-Path $dir 'last-sync-error.log'
   if (!(Test-Path $script)) { throw 'Collection script missing' }
   $p=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --collect --changed') -RedirectStandardOutput $log -RedirectStandardError $errLog -WindowStyle Hidden -PassThru
-  try {
-    Start-Sleep -Seconds 5
-    if (!$p.HasExited) {
-      Start-Process 'chrome.exe' -ArgumentList 'chrome-extension://bndkihecbbkoligeekekdgommmdllfpe/dashboard.html' -ErrorAction Stop
+  $deadline=[DateTime]::UtcNow.AddSeconds(30)
+  $ready=$false
+  while (!$p.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+    $listener=Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8924 -State Listen -ErrorAction SilentlyContinue
+    if ($listener) {
+      foreach ($l in $listener) {
+        $owner=Get-CimInstance Win32_Process -Filter "ProcessId = $($l.OwningProcess)"
+        if ($owner.Name -eq 'node.exe' -and $owner.CommandLine -match 'walmart-invoice-mcp') {
+          $ready=$true
+          break
+        }
+      }
     }
-  } catch {
-    Add-Content -Path $errLog -Value 'Chrome wake-up launch failed; checking existing connection.'
+    if ($ready) { break }
+    Start-Sleep -Milliseconds 500
+    $p.Refresh()
   }
+  if ($ready -and !$p.HasExited) {
+    Note 'Local Walmart relay verified; opening extension dashboard.'
+    try {
+      Start-Process 'chrome.exe' -ArgumentList 'chrome-extension://bndkihecbbkoligeekekdgommmdllfpe/dashboard.html' -ErrorAction Stop
+    } catch { Note 'Chrome wake-up launch failed; checking existing connection.' }
+  } else { Note 'Relay readiness not verified; no automatic Chrome launch.' }
   $p.WaitForExit()
-  $p.Refresh()
   $code=$p.ExitCode
-  Add-Content -Path $log -Value ("Node exit code: " + $code)
-  if ($code -ne 0) {
-    Get-Content $errLog -Tail 20 | Add-Content -Path $log
-  }
+  Note ("Node exit code: "+$code)
 } catch {
-  Add-Content -Path (Join-Path $dir 'last-sync.log') -Value 'Synchronization launcher failed before completion.'
+  Note 'Launcher failed before completion (check relay port, script and Windows permissions).'
   $code=1
 } finally {
-  # Report only operational status; no receipt details or credentials.
   try {
-    if ($null -ne $code -and $code -eq 0) { $status='ok' } else { $status='failed' }
+    if ($code -eq 0) { $status='ok' } else { $status='failed' }
     $base=[Uri]$env:SHOPPING_HA_URL
     if ($base.Scheme -ne 'https' -or $base.UserInfo) { throw 'Invalid HTTPS endpoint' }
     $target=[Uri]::new($base,'/api/services/shopping_intelligence/record_sync')
     $body=@{retailer='walmart';status=$status} | ConvertTo-Json -Depth 4
     Invoke-RestMethod -Uri $target -Method Post -Headers @{Authorization=('Bearer '+$env:SHOPPING_HA_TOKEN)} -ContentType 'application/json' -Body $body -MaximumRedirection 0 -TimeoutSec 20 | Out-Null
-    Add-Content -Path (Join-Path $dir 'last-sync.log') -Value ('Persistent sync status delivered: ' + $status)
+    Note ('Persistent sync status delivered: '+$status)
   } catch {
-    Add-Content -Path (Join-Path $dir 'last-sync.log') -Value 'Home Assistant heartbeat delivery failed.'
+    Note 'Home Assistant heartbeat delivery failed.'
     if ($code -eq 0) { $code=2 }
   }
-  Remove-Item Env:SHOPPING_HA_TOKEN,Env:WALMART_INVOICE_MCP_TOKEN,Env:SHOPPING_HA_URL -ErrorAction SilentlyContinue
+  try {
+    $summary=Join-Path $dir 'last-sync.log'
+    Set-Content -Path $summary -Value ('Run ID: '+$runId)
+    if (Test-Path $log) { Get-Content $log | Add-Content $summary }
+    if (Test-Path $errLog) {
+      Copy-Item $errLog (Join-Path $dir 'last-sync-error.log') -Force
+      if ($code -ne 0) { Get-Content $errLog -Tail 20 | Add-Content $summary }
+    }
+    Get-Content $launcherLog | Add-Content $summary
+    Note ('Final task exit code: '+$code)
+    Add-Content $summary -Value ('Final task exit code: '+$code)
+  } finally {
+    Remove-Item Env:SHOPPING_HA_TOKEN,Env:WALMART_INVOICE_MCP_TOKEN,Env:SHOPPING_HA_URL -ErrorAction SilentlyContinue
+    $mutex.ReleaseMutex()
+    $mutex.Dispose()
+  }
 }
 exit $code
