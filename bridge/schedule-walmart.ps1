@@ -32,8 +32,15 @@ try {
   $env:WALMART_INVOICE_MCP_TOKEN=Reveal $cfg.Walmart
   $node=(Get-Content (Join-Path $dir 'node-path.txt') -Raw).Trim()
   $log=Join-Path $dir 'last-sync.log'
-  & $node $script --all *> $log
-  $code=$LASTEXITCODE
+  # Windows PowerShell 5.1 treats redirected native stderr as error records.
+  # Use process-level redirection and check the actual Node exit code.
+  $errLog=Join-Path $dir 'last-sync-error.log'
+  $p=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --all') -RedirectStandardOutput $log -RedirectStandardError $errLog -NoNewWindow -Wait -PassThru
+  $code=$p.ExitCode
+  Add-Content -Path $log -Value ("Node exit code: " + $code)
+  if ($code -ne 0) {
+    Get-Content $errLog -Tail 20 | Add-Content -Path $log
+  }
 } finally {
   Remove-Item Env:SHOPPING_HA_TOKEN,Env:WALMART_INVOICE_MCP_TOKEN,Env:SHOPPING_HA_URL -ErrorAction SilentlyContinue
 }
