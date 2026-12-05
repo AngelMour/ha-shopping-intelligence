@@ -9,6 +9,8 @@ from secrets import token_bytes
 from urllib.parse import parse_qs
 import os
 from connector_lab.contracts import Account
+from pairing import Pairing
+from datetime import datetime, timezone
 from connector_lab.state_store import StateStore
 
 SUPERVISOR = "172.30.32.2"
@@ -21,7 +23,7 @@ HOUSEHOLDS = {"unknown":"Unassigned","tulsa":"Tulsa","rexburg":"Rexburg"}
 def csrf(user):
     return digest(KEY,user.encode(),"sha256").hex()
 
-def page(rows,user):
+def page(rows,user,pairing=None):
     token=csrf(user)
     cards=[]
     for row in rows:
@@ -29,6 +31,17 @@ def page(rows,user):
         retailer=escape(RETAILERS.get(row["retailer"],row["retailer"]))
         household=escape(HOUSEHOLDS.get(row["household"],row["household"]))
         setup = """<details><summary>Connection setup</summary><ol><li><a href="https://www.walmart.com/orders" target="_blank" rel="noopener noreferrer">Open Walmart purchase history</a> and sign in on Walmart\'s own website.</li><li>Verify the correct retailer account and complete any security prompts yourself.</li><li>Use your existing local invoice exporter to save receipts, subject to Walmart access requirements.</li></ol><p>Opening Walmart does not authorize this app. No browser session or password is shared. Automatic connection verification is not yet available.</p></details>""" if row["retailer"] == "walmart" else "<p>Connection setup is not available for this retailer yet.</p>"
+        if pairing is not None and row["retailer"] == "walmart":
+            account=Account(row["retailer"],row["account_key"],row["household"])
+            status=pairing.status(account)
+            verified=status["last_verified"]
+            stamp=datetime.fromtimestamp(verified,timezone.utc).isoformat() if verified else "Never"
+            key=escape(row["account_key"])
+            common=f\'<input type="hidden" name="csrf" value="{token}"><input type="hidden" name="key" value="{key}">\'
+            setup+=f\'<details><summary>Exporter pairing (experimental)</summary><p>Enrollment: {"Enrolled" if status["enrolled"] else "Not enrolled"} · Last proof: {stamp}</p><p>Pairing is a manual proof test, not retailer access or synchronization. Do not share enrollment secrets.</p><form method="post" action="./">{common}<button name="action" value="pair_enroll">{"Rotate enrollment" if status["enrolled"] else "Enroll exporter"}</button></form>\'
+            if status["enrolled"]:
+                setup+=f\'<form method="post" action="./">{common}<button name="action" value="pair_challenge">Generate challenge</button></form><form method="post" action="./">{common}<label>Exporter proof<input name="response" maxlength="64" required autocomplete="off"></label><button name="action" value="pair_verify">Verify proof</button></form><form method="post" action="./">{common}<button class="secondary" name="action" value="pair_revoke">Revoke pairing</button></form>\'
+            setup+="</details>"
         cards.append(f"""<article><div><strong>{label}</strong><p>{retailer} · {household}</p>
         <p>Not connected · No collection configured</p>{setup}</div>
         <form method="post" action="./">
@@ -86,7 +99,8 @@ class Handler(BaseHTTPRequestHandler):
         if user is None:return
         if self.path.split("?")[0]!="/":
             return self.send_page(404,"Not found")
-        self.send_page(200,page(self.store(user).list_accounts(),user))
+        store=self.store(user)
+        self.send_page(200,page(store.list_accounts(),user,Pairing(store)))
     def do_POST(self):
         user=self.identity()
         if user is None:return
@@ -105,6 +119,21 @@ class Handler(BaseHTTPRequestHandler):
             store=self.store(user)
             if fields.get("action")=="add":
                 store.add_account(fields["retailer"],fields["household"],fields["label"])
+            elif fields.get("action") in {"pair_enroll","pair_challenge","pair_verify","pair_revoke"}:
+                row=next((r for r in store.list_accounts() if r["account_key"]==fields.get("key")),None)
+                if not row:raise ValueError()
+                account=Account(row["retailer"],row["account_key"],row["household"])
+                pairing=Pairing(store)
+                action=fields["action"]
+                if action=="pair_enroll":
+                    secret=pairing.enroll(account)
+                    return self.send_page(200,f\'<h1>Exporter enrollment</h1><p>Keep this secret private. Do not screenshot or send it to anyone.</p><p>Account key: <code>{escape(account.account_key)}</code></p><p>Enrollment secret: <code>{secret}</code></p><p><a href="./">Return to accounts</a></p>\')
+                if action=="pair_challenge":
+                    nonce=pairing.challenge(account)
+                    return self.send_page(200,f\'<h1>Five-minute challenge</h1><p>Account key: <code>{escape(account.account_key)}</code></p><p>Challenge: <code>{nonce}</code></p><p><a href="./">Return to accounts to submit proof</a></p>\')
+                if action=="pair_verify" and not pairing.verify(account,fields.get("response","")):
+                    return self.send_page(400,\'<p>Proof rejected. Generate a new challenge.</p><a href="./">Return to accounts</a>\')
+                if action=="pair_revoke":pairing.revoke(account)
             elif fields.get("action")=="remove" and fields.get("confirm")=="yes":
                 row=next((r for r in store.list_accounts() if r["account_key"]==fields.get("key")),None)
                 if not row:raise ValueError()
