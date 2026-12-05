@@ -8,6 +8,7 @@ from pathlib import Path
 from secrets import token_bytes
 from urllib.parse import parse_qs
 import os
+from transport_config import build_subscriber
 from connector_lab.contracts import Account
 from pairing import Pairing
 from datetime import datetime, timezone
@@ -17,6 +18,8 @@ from connector_lab.state_store import StateStore
 SUPERVISOR = "172.30.32.2"
 DATA = Path("/data/companion-preview")
 KEY = token_bytes(32)
+MQTT_SUBSCRIBER = None
+MQTT_CONFIG_ERROR = False
 BRAND = b64encode(Path(__file__).with_name("icon.png").read_bytes()).decode("ascii")
 RETAILERS = {"walmart":"Walmart","costco":"Costco","sams_club":"Sam's Club"}
 HOUSEHOLDS = {"unknown":"Unassigned","tulsa":"Tulsa","rexburg":"Rexburg"}
@@ -32,6 +35,16 @@ def format_stamp(value):
     except (ValueError,ZoneInfoNotFoundError):
         zone=timezone.utc
     return datetime.fromtimestamp(value,zone).strftime("%b %d, %Y · %I:%M %p %Z")
+
+def transport_status(user,account):
+    # Show connection state only for the bound account and owner.
+    subscriber=MQTT_SUBSCRIBER
+    if subscriber is None:
+        return "Automatic transport is not enabled." if not MQTT_CONFIG_ERROR else "Automatic transport configuration requires attention."
+    owner=sha256(user.encode()).hexdigest()
+    if getattr(subscriber,"owner",None)!=owner or account.account_key not in subscriber.receiver.bindings:
+        return "Automatic transport is not enabled for this account."
+    return "MQTT connected · awaiting signed reports." if subscriber.ready.is_set() else "MQTT disconnected · reconnecting."
 
 def page(rows,user,pairing=None):
     token=csrf(user)
@@ -62,7 +75,7 @@ def page(rows,user,pairing=None):
                     setup+=f'<p>Last signed report: {received}</p><p>Reported outcome: {outcome}</p><p>Discovered: {report["discovered"]} · Accepted by exporter: {report["accepted"]} · Unchanged: {report["unchanged"]} · Failed: {report["failed"]}</p>'
                 else:
                     setup+='<p>No signed reports received.</p>'
-                setup+=f'<p>Exporter-reported counts are not proof of Home Assistant receipt acceptance. Automatic transport is not enabled.</p><form method="post" action="./">{common}<label>Report JSON<textarea name="payload" maxlength="2048" required autocomplete="off"></textarea></label><label>Report signature<input name="signature" maxlength="64" required autocomplete="off"></label><button name="action" value="report_submit">Verify report</button></form></details>'
+                setup+=f'<p>Exporter-reported counts are not proof of Home Assistant receipt acceptance. {escape(transport_status(user,account))}</p><form method="post" action="./">{common}<label>Report JSON<textarea name="payload" maxlength="2048" required autocomplete="off"></textarea></label><label>Report signature<input name="signature" maxlength="64" required autocomplete="off"></label><button name="action" value="report_submit">Verify report</button></form></details>'
         cards.append(f"""<article><div><strong>{label}</strong><p>{retailer} · {household}</p>
         <p>Not connected · No collection configured</p>{setup}</div>
         <form method="post" action="./">
@@ -172,4 +185,19 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=="__main__":
     os.umask(0o077)
     DATA.mkdir(parents=True,exist_ok=True,mode=0o700)
-    ThreadingHTTPServer(("0.0.0.0",8099),Handler).serve_forever()
+    try:
+        MQTT_SUBSCRIBER=build_subscriber(DATA)
+        if MQTT_SUBSCRIBER is not None:
+            MQTT_SUBSCRIBER.start()
+    except Exception:
+        MQTT_CONFIG_ERROR=True
+        if MQTT_SUBSCRIBER is not None:
+            MQTT_SUBSCRIBER.stop()
+        MQTT_SUBSCRIBER=None
+        print("MQTT configuration unavailable; manual interface remains active.",flush=True)
+    try:
+        ThreadingHTTPServer(("0.0.0.0",8099),Handler).serve_forever()
+    finally:
+        if MQTT_SUBSCRIBER is not None:
+            MQTT_SUBSCRIBER.stop()
+
