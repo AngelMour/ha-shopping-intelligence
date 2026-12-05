@@ -187,7 +187,7 @@ class PurchaseStore:
             return result
 
     @staticmethod
-    def _household_product_vote(products, history, totals):
+    def _household_product_vote(products, history, totals, min_share=0.25):
         """Conservative heuristic, not a calibrated probability.
 
         Compare per-receipt prevalence within each retailer. Repeated purchases
@@ -213,12 +213,74 @@ class PurchaseStore:
         other = "rexburg" if winner == "tulsa" else "tulsa"
         support, conflict = votes[winner], votes[other]
         # Abstain on contradictory evidence or a single distinctive product.
-        suggested = support >= 2 and conflict == 0 and support >= len(set(products))*0.25
+        suggested = support >= 2 and conflict == 0 and support >= len(set(products))*min_share
         strength = ("stronger" if support >= 4 else "moderate") if suggested else "insufficient"
         return {"household":winner if suggested else None,"strength":strength,
                 "supporting_products":support,"conflicting_products":conflict,
                 "matched_products":matched,
                 "reason":"product_history" if suggested else ("conflicting_history" if conflict else "limited_evidence")}
+
+    def household_calibration(self):
+        """Aggregate leave-one-receipt-out evaluation; never changes labels.
+
+        Source labels are reference labels, not independently verified truth.
+        Manual overrides and unassigned receipts are excluded from training
+        and validation to avoid reinforcing earlier recommendations.
+        """
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN")
+            known = conn.execute("""
+                SELECT r.retailer,r.receipt_id,r.household
+                FROM receipts r LEFT JOIN household_overrides o USING(retailer,receipt_id)
+                WHERE r.household IN ('tulsa','rexburg') AND o.household IS NULL
+            """).fetchall()
+            products = {}
+            for retailer,rid,pid in conn.execute("""
+                SELECT DISTINCT i.retailer,i.receipt_id,i.product_id
+                FROM items i JOIN receipts r USING(retailer,receipt_id)
+                LEFT JOIN household_overrides o USING(retailer,receipt_id)
+                WHERE i.product_id!='' AND r.household IN ('tulsa','rexburg') AND o.household IS NULL
+            """):
+                products.setdefault((retailer,rid),set()).add(pid)
+            totals, history = {}, {}
+            for retailer,rid,household in known:
+                counts = totals.setdefault(retailer,{"tulsa":0,"rexburg":0})
+                counts[household] += 1
+                table = history.setdefault(retailer,{})
+                for pid in products.get((retailer,rid),set()):
+                    table.setdefault(pid,[0,0])[0 if household=="tulsa" else 1] += 1
+            variants = {"current_25pct":0.25,"candidate_two_distinctive":0.0}
+            metrics = {key:{h:{"reference":0,"tulsa":0,"rexburg":0,"abstain":0}
+                            for h in ("tulsa","rexburg")} for key in variants}
+            coverage = {h:{"receipts":0,"with_product_ids":0} for h in ("tulsa","rexburg","unknown")}
+            for retailer,rid,household in known:
+                ids = products.get((retailer,rid),set())
+                coverage[household]["receipts"] += 1
+                coverage[household]["with_product_ids"] += bool(ids)
+                # Remove held-out receipt from both denominator and counts.
+                counts = dict(totals[retailer])
+                counts[household] -= 1
+                index = 0 if household=="tulsa" else 1
+                heldout = {}
+                for pid in ids:
+                    pair = list(history[retailer][pid])
+                    pair[index] -= 1
+                    heldout[pid] = pair
+                for key,share in variants.items():
+                    prediction = self._household_product_vote(ids,heldout,counts,min_share=share)["household"]
+                    metrics[key][household]["reference"] += 1
+                    metrics[key][household][prediction or "abstain"] += 1
+            unknown = conn.execute("""
+                SELECT r.retailer,r.receipt_id,EXISTS(
+                    SELECT 1 FROM items i WHERE i.retailer=r.retailer
+                    AND i.receipt_id=r.receipt_id AND i.product_id!='')
+                FROM receipts r LEFT JOIN household_overrides o USING(retailer,receipt_id)
+                WHERE COALESCE(o.household,r.household)='unknown'
+            """).fetchall()
+            coverage["unknown"] = {"receipts":len(unknown),"with_product_ids":sum(row[2] for row in unknown)}
+            return {"method":"leave_one_receipt_out_v1","coverage":coverage,
+                    "metrics":metrics,"reference":"retailer source labels without manual overrides",
+                    "note":"Reference labels may be wrong; retrospective testing is not independent validation."}
 
     def household_suggestions(self, limit=25, offset=0):
         """Read-only suggestions from known, same-retailer purchase history."""
