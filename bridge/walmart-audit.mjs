@@ -1,0 +1,65 @@
+// Read-only Walmart MCP preview, no data uploads or files.
+import { spawn } from "node:child_process";
+import readline from "node:readline";
+const token=process.env.WALMART_INVOICE_MCP_TOKEN;
+if(!token) throw new Error("Set WALMART_INVOICE_MCP_TOKEN first.");
+const child=spawn("cmd.exe",["/d","/c","walmart-invoice-mcp.cmd --port 8924"],{env:process.env,stdio:["pipe","pipe","inherit"],windowsHide:true});
+const pending=new Map();let seq=0;
+const rl=readline.createInterface({input:child.stdout});
+rl.on("line",line=>{try{const m=JSON.parse(line);const p=pending.get(m.id);if(p){pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(new Error("MCP request rejected")):p.resolve(m.result);}}catch{}});
+child.on("error",()=>{for(const p of pending.values()){clearTimeout(p.timer);p.reject(new Error("Helper startup failed"));}pending.clear();});
+function request(method,params){return new Promise((resolve,reject)=>{const id=++seq;const timer=setTimeout(()=>{pending.delete(id);reject(new Error("MCP timeout: "+method));},60000);pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");});}
+function decode(r){if(r.isError)throw new Error("Tool reported error; check extension connection.");if(r.structuredContent)return r.structuredContent;for(const x of r.content??[]){if(x.type==="text"){try{return JSON.parse(x.text);}catch{}}}throw new Error("No structured JSON result.");}
+
+// Audit only: no receipt values printed, no writes.
+function records(x){if(Array.isArray(x))return x.filter(v=>v&&typeof v==="object"&&("invoice" in v||"summary" in v));if(x&&typeof x==="object"){for(const v of Object.values(x)){const a=records(v);if(a.length)return a;}}return [];}
+function cents(s){const t=String(s??"").trim().replace(/[$,]/g,"");if(!/^\d+(\.\d{1,2})?$/.test(t))return null;return Math.round(Number(t)*100);}
+function normalize(o){
+ const i=o.invoice;if(!i||!Array.isArray(i.items))return {skip:"missing_invoice"};
+ const status=String(i.orderStatus||o.summary?.status||"");
+ if(!/delivered|picked up|in.store|partially cancel/i.test(status)&&i.isInStore!==true)return {skip:"order_status"};
+ if(/refund|return/i.test(status)||String(i.refund??"").trim()&&!/^\$?0(?:\.00)?$/.test(String(i.refund).trim())||(Array.isArray(i.financialAdjustments)&&i.financialAdjustments.length))return {skip:"financial_adjustment"};
+ const date=String(o.orderDate??o.summary?.orderDate??"").slice(0,10);
+ const total=cents(i.orderTotal);const id=String(i.orderNumber??o.orderNumber??"");
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!id||total===null)return {skip:"invalid_header"};
+ const items=[];let excluded=0;
+ for(const [index,p] of i.items.entries()){
+ const s=String(p.deliveryStatus??"");
+ if(/cancel|refund|return|not fulfilled|unavailable/i.test(s)){excluded++;continue;}
+ if(!/delivered|picked up|in.store/i.test(s)&&i.isInStore!==true)return {skip:"unknown_line_status"};
+ const qty=Number(p.quantity),amount=cents(p.price);
+ if(!p.productName||!Number.isFinite(qty)||qty<=0||amount===null)return {skip:"invalid_line"};
+ items.push({line_id:String(index+1),product:p.productName,quantity:String(qty),amount:(amount/100).toFixed(2),product_id:String(p.usItemId??"")});
+ }
+ if(!items.length)return {skip:"empty_invoice"};
+ return {receipt:{retailer:"walmart",receipt_id:id,purchased:date,total:(total/100).toFixed(2),items},excluded};
+}
+try{
+ await request("initialize",{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"shopping-intelligence-preview",version:"0.1.0"}});
+ child.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
+ console.log("Waiting for Chrome extension (up to 90 seconds). Keep Chrome open.");
+ let connected=false;
+ for(let i=0;i<45;i++){
+   try{
+     const status=decode(await request("tools/call",{name:"get_status",arguments:{}}));
+     if(status.connected===true){connected=true;break;}
+   }catch{}
+   await new Promise(resolve=>setTimeout(resolve,2000));
+ }
+ if(!connected)throw new Error("Extension did not connect. Open its settings and verify AI access, port 8924 and pairing token.");
+ console.log("Extension connected.");
+
+ const stats={records:0,eligible:0,lines:0,linesWithProductId:0,excludedLines:0,skipped:{},duplicateIds:0};
+ const seen=new Set();
+ for(let offset=0;offset<10000;offset+=50){
+ const r=decode(await request("tools/call",{name:"export_orders",arguments:{provider:"WALMART_US",includeInvoices:true,limit:50,offset}}));
+ const rows=records(r);
+ if(!rows.length){if(offset===0)throw new Error("No recognized invoice records in export.");break;}
+ for(const o of rows){stats.records++;const n=normalize(o);if(n.skip){stats.skipped[n.skip]=(stats.skipped[n.skip]??0)+1;continue;}if(seen.has(n.receipt.receipt_id)){stats.duplicateIds++;continue;}seen.add(n.receipt.receipt_id);stats.eligible++;stats.lines+=n.receipt.items.length;stats.linesWithProductId+=n.receipt.items.filter(p=>p.product_id).length;stats.excludedLines+=n.excluded;}
+ console.log("Audited records:",stats.records);
+ if(rows.length<50)break;
+ }
+ console.log("Import readiness:",JSON.stringify(stats,null,2));
+ console.log("Audit complete. Nothing imported or saved.");
+}catch(e){console.error("Audit failed:",e.message);process.exitCode=1;}
+finally{rl.close();child.stdin.end();child.kill();}
