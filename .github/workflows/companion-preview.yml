@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'shopping_intelligence_companion/**'
+      - 'custom_components/shopping_intelligence/**'
       - 'connector_lab/contracts.py'
       - 'connector_lab/state_store.py'
       - '.github/workflows/companion-preview.yml'
@@ -21,6 +22,6 @@ jobs:
       - run: |
           cmp connector_lab/contracts.py shopping_intelligence_companion/connector_lab/contracts.py
           cmp connector_lab/state_store.py shopping_intelligence_companion/connector_lab/state_store.py
-          python -m compileall -q shopping_intelligence_companion
+          python -m compileall -q shopping_intelligence_companion custom_components/shopping_intelligence
           python -m unittest discover -s shopping_intelligence_companion -p 'test_*.py' -v
       - run: docker build -t companion-preview:test shopping_intelligence_companion
