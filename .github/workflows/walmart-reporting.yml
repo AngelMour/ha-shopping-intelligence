@@ -1,0 +1,31 @@
+name: Walmart signed reporting tests
+on:
+  push:
+    paths:
+      - 'bridge/**'
+      - 'tools/exporter-pairing.ps1'
+      - 'tools/publish-report.py'
+      - '.github/workflows/walmart-reporting.yml'
+  pull_request:
+    paths:
+      - 'bridge/**'
+      - '.github/workflows/walmart-reporting.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check bridge/walmart-collect-sync.mjs
+      - name: Validate scheduled reporting under Windows PowerShell
+        shell: powershell
+        run: ./bridge/test-signed-sync.ps1
