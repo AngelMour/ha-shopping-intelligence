@@ -8,6 +8,8 @@ import hmac
 import secrets
 import time
 import sqlite3
+import json
+import re
 from pathlib import Path
 from contextlib import closing, contextmanager
 
@@ -26,6 +28,15 @@ class Pairing:
                 verified REAL,
                 PRIMARY KEY(retailer, account_key),
                 FOREIGN KEY(retailer, account_key) REFERENCES accounts ON DELETE CASCADE
+            )""")
+
+        with self.db() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS exporter_reports (
+                retailer TEXT NOT NULL, account_key TEXT NOT NULL,
+                sequence INTEGER NOT NULL, received REAL NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY(retailer, account_key),
+                FOREIGN KEY(retailer, account_key) REFERENCES exporter_pairing ON DELETE CASCADE
             )""")
 
     @contextmanager
@@ -90,3 +101,47 @@ class Pairing:
             self.require(db,account)
             db.execute("DELETE FROM exporter_pairing WHERE retailer=? AND account_key=?",
                        (account.retailer,account.account_key))
+
+    def accept_report(self, account, payload, signature):
+        """Accept signed exporter telemetry, never a receipt import acknowledgment."""
+        if not isinstance(payload,str) or len(payload)>2048 or not isinstance(signature,str) or not re.fullmatch("[0-9a-f]{64}",signature):
+            return False
+        try:
+            report=json.loads(payload)
+            if not isinstance(report,dict) or set(report)!={"sequence","sent_at","outcome","discovered","accepted","unchanged","failed"}:
+                return False
+            if any(type(report[k]) is not int or not 0<=report[k]<=1000000 for k in ("discovered","accepted","unchanged","failed")):
+                return False
+            if type(report["sequence"]) is not int or not 1<=report["sequence"]<2**63:
+                return False
+            if type(report["sent_at"]) is not int or abs(time.time()-report["sent_at"])>300:
+                return False
+            if report["outcome"] not in ("complete","partial","reconnect_required","transient_error","unsupported"):
+                return False
+            if report["accepted"]+report["unchanged"]+report["failed"]>report["discovered"]:
+                return False
+            if report["outcome"]=="complete" and (report["failed"] or report["accepted"]+report["unchanged"]!=report["discovered"]):
+                return False
+        except (ValueError,TypeError,KeyError,OverflowError):
+            return False
+        with self.db() as db:
+            self.require(db,account)
+            row=db.execute("SELECT secret,verified FROM exporter_pairing WHERE retailer=? AND account_key=?",(account.retailer,account.account_key)).fetchone()
+            if not row or row["verified"] is None:
+                return False
+            expected=hmac.new(bytes.fromhex(row["secret"]),("shopping-intelligence:report:v1:"+account.account_key+":"+payload).encode(),hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(expected,signature):
+                return False
+            previous=db.execute("SELECT sequence FROM exporter_reports WHERE retailer=? AND account_key=?",(account.retailer,account.account_key)).fetchone()
+            if previous and report["sequence"]<=previous["sequence"]:
+                return False
+            db.execute("""INSERT INTO exporter_reports VALUES(?,?,?,?,?)
+                ON CONFLICT(retailer,account_key) DO UPDATE SET sequence=excluded.sequence,received=excluded.received,payload=excluded.payload""",
+                (account.retailer,account.account_key,report["sequence"],time.time(),payload))
+            return True
+
+    def latest_report(self, account):
+        with self.db() as db:
+            self.require(db,account)
+            row=db.execute("SELECT received,payload FROM exporter_reports WHERE retailer=? AND account_key=?",(account.retailer,account.account_key)).fetchone()
+            return {"received":row["received"],"report":json.loads(row["payload"])} if row else None
