@@ -298,3 +298,22 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(self.request("POST",path="/review",fields=dict(fields,confirm="yes"))[0],303)
             call.assert_called_once_with("fixture-a",{"operation":"assign","retailer":"walmart",
                 "receipt_id":"synthetic","expected_household":"unknown","household":"tulsa","confirm":True})
+
+
+    def test_calibration_report_owner_read_only(self):
+        import json
+        from hashlib import sha256
+        from household_review import ReviewClient
+        client=ReviewClient({"review_enabled":True,"review_owner":sha256(b"fixture-a").hexdigest(),
+                             "review_url":"https://fixture.invalid","review_token":"a"*64})
+        result={"method":"leave_one_receipt_out_v1","metrics":{},"coverage":{}}
+        with patch.object(server,"REVIEW",client),patch.object(client,"call",return_value=result) as call:
+            self.assertEqual(self.request(user="fixture-b",path="/calibration")[0],403)
+            self.assertEqual(self.request(user=None,path="/calibration")[0],403)
+            self.assertEqual(self.request("POST",path="/calibration",fields={})[0],404)
+            call.assert_not_called()
+            status,body=self.request(path="/calibration")
+            self.assertEqual(status,200)
+            self.assertEqual(json.loads(body),result)
+            self.assertNotIn(client.token,body)
+            call.assert_called_once_with("fixture-a",{"operation":"calibration"})
