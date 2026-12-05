@@ -25,7 +25,7 @@ class PreviewTests(unittest.TestCase):
         self.http.shutdown()
         self.http.server_close()
         self.thread.join(timeout=2)
-    def request(self,method="GET",user="fixture-a",fields=None):
+    def request(self,method="GET",user="fixture-a",fields=None,path="/"):
         conn=http.client.HTTPConnection("127.0.0.1",self.http.server_port,timeout=3)
         headers={"X-Remote-User-Id":user} if user else {}
         body=None
@@ -33,7 +33,7 @@ class PreviewTests(unittest.TestCase):
             body=urlencode(fields)
             headers["Content-Type"]="application/x-www-form-urlencoded"
         try:
-            conn.request(method,"/",body=body,headers=headers)
+            conn.request(method,path,body=body,headers=headers)
             r=conn.getresponse()
             return r.status,r.read().decode()
         finally:
@@ -139,3 +139,53 @@ class PreviewTests(unittest.TestCase):
             self.assertIn("not enabled for this account",server.transport_status("fixture-b",account,{"received":1}))
             ready.clear()
             self.assertIn("reconnecting",server.transport_status("fixture-a",account,{"received":1}))
+
+    def test_health_access_and_report_lifecycle(self):
+        import json, time, hmac, hashlib
+        from types import SimpleNamespace
+        from pairing import proof
+        from report_receiver import ReportReceiver
+        self.add()
+        store=server.Handler.store(None,"fixture-a")
+        row=store.list_accounts()[0]
+        account=server.Account(row["retailer"],row["account_key"],row["household"])
+        pairing=server.Pairing(store)
+        secret=pairing.enroll(account)
+        self.assertTrue(pairing.verify(account,proof(secret,account.account_key,pairing.challenge(account))))
+        ready=threading.Event()
+        ready.set()
+        subscriber=SimpleNamespace(owner=hashlib.sha256(b"fixture-a").hexdigest(),
+                                   receiver=ReportReceiver([(account,pairing)]),ready=ready)
+        with patch.object(server,"MQTT_SUBSCRIBER",subscriber):
+            self.assertEqual(self.request(user=None,path="/health")[0],403)
+            with patch.object(server,"SUPERVISOR","172.30.32.2"):
+                self.assertEqual(self.request(path="/health")[0],403)
+            self.assertEqual(json.loads(self.request(path="/health")[1])["report_status"],"awaiting_report")
+            payload=json.dumps({"sequence":1,"sent_at":int(time.time()),"outcome":"complete","discovered":5,"accepted":2,"unchanged":3,"failed":0})
+            signature=hmac.new(bytes.fromhex(secret),("shopping-intelligence:report:v1:"+account.account_key+":"+payload).encode(),hashlib.sha256).hexdigest()
+            self.assertTrue(pairing.accept_report(account,payload,signature))
+            status,body=self.request(path="/health")
+            self.assertEqual(status,200)
+            health=json.loads(body)
+            self.assertEqual(health["report_status"],"accepted")
+            self.assertEqual(health["mqtt_status"],"connected")
+            self.assertEqual(health["discovered"],5)
+            self.assertEqual(health["accepted"],2)
+            self.assertEqual(health["unchanged"],3)
+            self.assertEqual(health["failed"],0)
+            self.assertIsNotNone(health["received_at"])
+            for private in (secret,account.account_key,subscriber.owner,signature,"sequence","sent_at"):
+                self.assertNotIn(private,body)
+            other=json.loads(self.request(user="fixture-b",path="/health")[1])
+            self.assertEqual(other["report_status"],"unverified")
+            self.assertIsNone(other["received_at"])
+            self.assertIsNone(other["discovered"])
+            ready.clear()
+            health=json.loads(self.request(path="/health")[1])
+            self.assertEqual(health["mqtt_status"],"disconnected")
+            self.assertEqual(health["report_status"],"accepted")
+            self.assertEqual(self.request("POST",path="/health")[0],404)
+            pairing.revoke(account)
+            health=json.loads(self.request(path="/health")[1])
+            self.assertEqual(health["report_status"],"pairing_required")
+            self.assertIsNone(health["accepted"])
