@@ -1,4 +1,6 @@
-# Shopping Intelligence for Home Assistant
+# Shopping Intelligence Companion for Home Assistant
+
+![Shopping Intelligence Companion](shopping_intelligence_companion/logo.png)
 
 **0.2.0-alpha.6 — experimental local purchase intelligence; not production ready.**
 
