@@ -7,6 +7,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from .const import DOMAIN, RETAILERS
 from .coordinator import ShoppingCoordinator
+from .review_api import HouseholdReviewView, ACTIVE, REGISTERED, TOKEN_HASH, new_token
 
 PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
 
@@ -156,10 +157,34 @@ async def async_setup_entry(hass, entry):
 
     async_register_admin_service(hass, DOMAIN, "restore_recommendations", restore_recommendations,
         schema=vol.Schema({vol.Required("household"): vol.In(("tulsa", "rexburg"))}))
+    async def configure_household_review(call):
+        options = dict(entry.options)
+        if call.data["enabled"]:
+            token, fingerprint = new_token()
+            options[TOKEN_HASH] = fingerprint
+            result = {"enabled": True, "review_token": token}
+        else:
+            options.pop(TOKEN_HASH, None)
+            result = {"enabled": False}
+        hass.config_entries.async_update_entry(entry, options=options)
+        return result
+
+    async_register_admin_service(
+        hass, DOMAIN, "configure_household_review", configure_household_review,
+        schema=vol.Schema({vol.Required("enabled"): bool}),
+        supports_response=SupportsResponse.ONLY,
+    )
+    state = hass.data.setdefault(DOMAIN, {})
+    if not state.get(REGISTERED):
+        hass.http.register_view(HouseholdReviewView())
+        state[REGISTERED] = True
+    state[ACTIVE] = (entry, coordinator)
     return True
 
 async def async_unload_entry(hass, entry):
     if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        hass.data.get(DOMAIN, {}).pop(ACTIVE, None)
+        hass.services.async_remove(DOMAIN, "configure_household_review")
         hass.services.async_remove(DOMAIN, "import_receipt")
         hass.services.async_remove(DOMAIN, "delete_receipt")
         hass.services.async_remove(DOMAIN, "lookup_receipt")
