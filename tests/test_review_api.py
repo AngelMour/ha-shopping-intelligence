@@ -232,3 +232,38 @@ class ReviewEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request({"operation":"calibration","extra":True})).status,400)
         self.assertEqual(self.store.household_review()["counts"],before)
         self.coordinator.async_request_refresh.assert_not_awaited()
+
+
+    async def test_tiered_recommendations_keep_stronger_evidence_conservative(self):
+        vote=self.store._household_product_vote
+        totals={"tulsa":100,"rexburg":20}
+        history={pid:(30,0) for pid in ("a","b","c","d")}
+        history["r"]=(0,12)
+        extras=["new"+str(i) for i in range(20)]
+        for ids,expected in ((["a","b"]+extras,"moderate"),
+                             (["a","b","c","d"]+extras,"moderate"),
+                             (["a","b","c","d"],"stronger")):
+            result=vote(ids,history,totals,min_share=0.0)
+            self.assertEqual(result["household"],"tulsa")
+            self.assertEqual(result["strength"],expected)
+        for ids in (["a"],["a","b","r"],["a","a","a"]):
+            self.assertIsNone(vote(ids,history,totals,min_share=0.0)["household"])
+        self.assertIsNone(vote(["a","b"]+extras,history,totals)["household"])
+        # Integration: two recurring products surrounded by unfamiliar products.
+        def add(rid,household,ids):
+            self.store.import_receipt(dict(retailer="walmart",receipt_id=rid,
+                purchased="2026-12-01",total="10.00",household=household,
+                items=[dict(line_id=str(i),product=pid,product_id=pid,quantity="1",amount="1.00")
+                       for i,pid in enumerate(ids)]))
+        for i in range(12):
+            add("t"+str(i),"tulsa",["a","b"])
+            add("r"+str(i),"rexburg",["r","s"])
+        add("wide-basket","unknown",["a","b"]+extras)
+        before=self.store.household_review()["counts"]
+        report=await self.request({"operation":"suggestions","limit":20,"offset":0})
+        self.assertEqual(report.status,200)
+        self.assertEqual(report.data["method"],"product_prevalence_v2_tiered")
+        row=next(r for r in report.data["suggestions"] if r["receipt_id"]=="wide-basket")
+        self.assertEqual((row["household"],row["strength"]),("tulsa","moderate"))
+        self.assertEqual(self.store.household_review()["counts"],before)
+        self.coordinator.async_request_refresh.assert_not_awaited()

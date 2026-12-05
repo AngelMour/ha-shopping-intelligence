@@ -214,7 +214,7 @@ class PurchaseStore:
         support, conflict = votes[winner], votes[other]
         # Abstain on contradictory evidence or a single distinctive product.
         suggested = support >= 2 and conflict == 0 and support >= len(set(products))*min_share
-        strength = ("stronger" if support >= 4 else "moderate") if suggested else "insufficient"
+        strength = ("stronger" if support >= 4 and support >= len(set(products))*0.25 else "moderate") if suggested else "insufficient"
         return {"household":winner if suggested else None,"strength":strength,
                 "supporting_products":support,"conflicting_products":conflict,
                 "matched_products":matched,
@@ -333,12 +333,12 @@ class PurchaseStore:
         counts = {"tulsa":0,"rexburg":0,"unknown":0}
         for retailer,rid,purchased,total in unknown:
             ids = products.get((retailer,rid),set())
-            vote = self._household_product_vote(ids,history.get(retailer,{}),totals.get(retailer,{}))
+            vote = self._household_product_vote(ids,history.get(retailer,{}),totals.get(retailer,{}),min_share=0.0)
             counts[vote["household"] or "unknown"] += 1
             result.append({"retailer":retailer,"receipt_id":rid,"purchased":purchased,
                            "total_cents":total,"identified_products":len(ids),**vote})
         return {"counts":counts,"total":len(result),"suggestions":result,
-                "method":"product_prevalence_v1",
+                "method":"product_prevalence_v2_tiered",
                 "note":"Heuristic suggestions only; no location verification or automatic assignment."}
 
     def household_receipt_items(self, retailer, receipt_id, limit=40, offset=0):
