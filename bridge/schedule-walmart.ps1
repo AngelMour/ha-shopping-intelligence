@@ -3,7 +3,7 @@ param([switch]$Install, [switch]$UpdateTask)
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path $env:LOCALAPPDATA 'ShoppingIntelligence'
 $config = Join-Path $dir 'credentials.xml'
-$script = Join-Path $HOME 'walmart-sync.mjs'
+$script = Join-Path $HOME 'walmart-collect-sync.mjs'
 function New-HiddenSyncAction {
   $launcher=Join-Path $dir 'run-hidden.vbs'
   $ps=Join-Path $PSHOME 'powershell.exe'
@@ -22,7 +22,7 @@ if ($UpdateTask) {
 }
 if ($Install) {
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
-  if (!(Test-Path $script)) { throw 'Download walmart-sync.mjs first.' }
+  if (!(Test-Path $script)) { throw 'Download walmart-collect-sync.mjs first.' }
   $url = Read-Host 'Home Assistant HTTPS base URL'
   $ha = Read-Host 'Home Assistant access token' -AsSecureString
   $wm = Read-Host 'Walmart MCP pairing token' -AsSecureString
@@ -42,6 +42,7 @@ function Reveal([Security.SecureString]$s) {
   $p = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
   try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($p) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($p) }
 }
+$code=1
 try {
   $env:SHOPPING_HA_URL=$cfg.Url
   $env:SHOPPING_HA_TOKEN=Reveal $cfg.HA
@@ -51,12 +52,16 @@ try {
   # Windows PowerShell 5.1 treats redirected native stderr as error records.
   # Use process-level redirection and check the actual Node exit code.
   $errLog=Join-Path $dir 'last-sync-error.log'
-  $p=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --changed') -RedirectStandardOutput $log -RedirectStandardError $errLog -WindowStyle Hidden -Wait -PassThru
+  if (!(Test-Path $script)) { throw 'Collection script missing' }
+  $p=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --collect --changed') -RedirectStandardOutput $log -RedirectStandardError $errLog -WindowStyle Hidden -Wait -PassThru
   $code=$p.ExitCode
   Add-Content -Path $log -Value ("Node exit code: " + $code)
   if ($code -ne 0) {
     Get-Content $errLog -Tail 20 | Add-Content -Path $log
   }
+} catch {
+  Add-Content -Path (Join-Path $dir 'last-sync.log') -Value 'Synchronization launcher failed before completion.'
+  $code=1
 } finally {
   # Report only operational status; no receipt details or credentials.
   try {
