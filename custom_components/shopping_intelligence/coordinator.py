@@ -13,6 +13,7 @@ class ShoppingCoordinator(DataUpdateCoordinator):
 
     def _read_dashboard(self, today):
         data = self.store.summary(today[:7])
+        data["sync_status"] = self.store.sync_status()
         data["predictions"] = {}
         for household in ("tulsa", "rexburg"):
             try:
