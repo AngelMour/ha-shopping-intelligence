@@ -16,7 +16,7 @@ import threading
 from transport_config import build_subscriber, save_credentials
 from connector_lab.contracts import Account
 from pairing import Pairing
-from household_review import ReviewClient, ReviewError, review_page, assign
+from household_review import ReviewClient, ReviewError, review_page, receipt_page, FILTER_FIELDS, assign
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from connector_lab.state_store import StateStore
@@ -210,12 +210,15 @@ class Handler(BaseHTTPRequestHandler):
             if not REVIEW.allowed(user):
                 return self.send_page(403,"Receipt review is disabled or access is denied.")
             try:
-                params=parse_qs(self.path.partition("?")[2],max_num_fields=2)
-                if any(len(v)!=1 for v in params.values()) or set(params)-{"household","offset"}:
+                params=parse_qs(self.path.partition("?")[2],max_num_fields=11)
+                if any(len(v)!=1 for v in params.values()) or set(params)-{"household","offset","receipt_id","detail_retailer","item_offset",*FILTER_FIELDS}:
                     raise ValueError()
                 household=params.get("household",["unknown"])[0]
                 offset=int(params.get("offset",["0"])[0])
-                return self.send_page(200,review_page(REVIEW,user,csrf(user),household,offset))
+                values={k:v[0] for k,v in params.items()}
+                if "receipt_id" in values or "detail_retailer" in values or "item_offset" in values:
+                    return self.send_page(200,receipt_page(REVIEW,user,household,offset,values))
+                return self.send_page(200,review_page(REVIEW,user,csrf(user),household,offset,values))
             except (ReviewError,ValueError,KeyError,TypeError):
                 return self.send_page(503,'Receipt review unavailable. <a href="./">Return to accounts</a>')
         if self.path=="/health":
