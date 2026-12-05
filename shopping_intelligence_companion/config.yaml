@@ -12,7 +12,7 @@ init: false
 ingress: true
 ingress_port: 8099
 panel_icon: mdi:cart-outline
-panel_title: Shopping Intelligence Companion
+panel_title: Shopping Companion
 panel_admin: true
 options:
   mqtt_enabled: false
