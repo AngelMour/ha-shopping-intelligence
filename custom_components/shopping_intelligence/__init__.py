@@ -1,6 +1,7 @@
 """Shopping Intelligence alpha: local receipt import and aggregate sensors."""
 import voluptuous as vol
 from homeassistant.const import Platform
+from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from .const import DOMAIN, RETAILERS
@@ -43,11 +44,25 @@ async def async_setup_entry(hass, entry):
             vol.Required("confirm"): bool,
         }),
     )
+    async def lookup_receipt(call):
+        return await hass.async_add_executor_job(
+            coordinator.store.lookup_receipt, call.data["retailer"], call.data["receipt_id"]
+        )
+
+    async_register_admin_service(
+        hass, DOMAIN, "lookup_receipt", lookup_receipt,
+        schema=vol.Schema({
+            vol.Required("retailer"): vol.In(RETAILERS),
+            vol.Required("receipt_id"): vol.All(str, vol.Length(min=1, max=128)),
+        }),
+        supports_response=SupportsResponse.ONLY,
+    )
     return True
 
 async def async_unload_entry(hass, entry):
     if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         hass.services.async_remove(DOMAIN, "import_receipt")
         hass.services.async_remove(DOMAIN, "delete_receipt")
+        hass.services.async_remove(DOMAIN, "lookup_receipt")
         return True
     return False
