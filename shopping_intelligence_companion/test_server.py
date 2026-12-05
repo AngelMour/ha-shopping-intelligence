@@ -208,7 +208,9 @@ class PreviewTests(unittest.TestCase):
             self.assertIn("Review and correct receipt assignments",self.request()[1])
             status,body=self.request(path="/review")
             self.assertEqual(status,200)
-            self.assertIn("Unassigned · 21",body)
+            self.assertIn("<b>21</b>Unassigned",body)
+            self.assertIn("Assign Tulsa",body)
+            self.assertIn("Assign Rexburg",body)
             self.assertIn("synthetic-&lt;script&gt;",body)
             self.assertNotIn("<script>",body)
             self.assertIn("Next",body)
@@ -231,3 +233,32 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(self.request("POST",path="/review",fields={**fields,"expected_household":"tulsa",
                 "filter":"tulsa","household":"restore_source"})[0],303)
             self.assertEqual(call.call_args.args[1]["household"],"restore_source")
+
+    def test_review_filters_and_items(self):
+        from household_review import ReviewClient
+        from hashlib import sha256
+        client=ReviewClient({"review_enabled":True,"review_owner":sha256(b"fixture-a").hexdigest(),
+                             "review_url":"https://fixture.invalid","review_token":"a"*64})
+        result={"counts":{"unknown":71,"tulsa":150,"rexburg":22},"matched":1,"receipts":[]}
+        with patch.object(server,"REVIEW",client),patch.object(client,"call",return_value=result) as call:
+            status,body=self.request(path="/review?product=milk&retailer=walmart&date_from=2026-01-01&min_amount=3.49")
+            self.assertEqual(status,200)
+            self.assertIn("1 matching receipts",body)
+            self.assertNotIn("Next ›",body)
+            call.assert_called_once_with("fixture-a",{"operation":"review","household":"unknown","offset":0,"limit":20,
+                "filters":{"product":"milk","retailer":"walmart","date_from":"2026-01-01","min_cents":349}})
+            call.reset_mock()
+            self.assertEqual(self.request(path="/review?min_amount=12&max_amount=1")[0],503)
+            self.assertEqual(self.request(path="/review?product=a&product=b")[0],503)
+            self.assertEqual(self.request(user="fixture-b",path="/review?receipt_id=synthetic&detail_retailer=walmart")[0],403)
+            call.assert_not_called()
+            call.return_value={"count":41,"items":[{"product":"Milk <script>","quantity":"2","amount_cents":349}]}
+            status,body=self.request(path="/review?receipt_id=synthetic&detail_retailer=walmart&product=milk")
+            self.assertEqual(status,200)
+            self.assertIn("Milk &lt;script&gt;",body)
+            self.assertIn("Qty: 2",body)
+            self.assertIn("$3.49",body)
+            self.assertIn("item_offset=40",body)
+            self.assertIn("product=milk",body)
+            self.assertNotIn("<script>",body)
+            call.assert_called_once_with("fixture-a",{"operation":"items","retailer":"walmart","receipt_id":"synthetic","limit":40,"offset":0})
