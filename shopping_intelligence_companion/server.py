@@ -37,10 +37,10 @@ def page(rows,user,pairing=None):
             verified=status["last_verified"]
             stamp=datetime.fromtimestamp(verified,timezone.utc).isoformat() if verified else "Never"
             key=escape(row["account_key"])
-            common=f\'<input type="hidden" name="csrf" value="{token}"><input type="hidden" name="key" value="{key}">\'
-            setup+=f\'<details><summary>Exporter pairing (experimental)</summary><p>Enrollment: {"Enrolled" if status["enrolled"] else "Not enrolled"} · Last proof: {stamp}</p><p>Pairing is a manual proof test, not retailer access or synchronization. Do not share enrollment secrets.</p><form method="post" action="./">{common}<button name="action" value="pair_enroll">{"Rotate enrollment" if status["enrolled"] else "Enroll exporter"}</button></form>\'
+            common=f'<input type="hidden" name="csrf" value="{token}"><input type="hidden" name="key" value="{key}">'
+            setup+=f'<details><summary>Exporter pairing (experimental)</summary><p>Enrollment: {"Enrolled" if status["enrolled"] else "Not enrolled"} · Last proof: {stamp}</p><p>Pairing is a manual proof test, not retailer access or synchronization. Do not share enrollment secrets.</p><form method="post" action="./">{common}<button name="action" value="pair_enroll">{"Rotate enrollment" if status["enrolled"] else "Enroll exporter"}</button></form>'
             if status["enrolled"]:
-                setup+=f\'<form method="post" action="./">{common}<button name="action" value="pair_challenge">Generate challenge</button></form><form method="post" action="./">{common}<label>Exporter proof<input name="response" maxlength="64" required autocomplete="off"></label><button name="action" value="pair_verify">Verify proof</button></form><form method="post" action="./">{common}<button class="secondary" name="action" value="pair_revoke">Revoke pairing</button></form>\'
+                setup+=f'<form method="post" action="./">{common}<button name="action" value="pair_challenge">Generate challenge</button></form><form method="post" action="./">{common}<label>Exporter proof<input name="response" maxlength="64" required autocomplete="off"></label><button name="action" value="pair_verify">Verify proof</button></form><form method="post" action="./">{common}<button class="secondary" name="action" value="pair_revoke">Revoke pairing</button></form>'
             setup+="</details>"
         cards.append(f"""<article><div><strong>{label}</strong><p>{retailer} · {household}</p>
         <p>Not connected · No collection configured</p>{setup}</div>
@@ -127,12 +127,12 @@ class Handler(BaseHTTPRequestHandler):
                 action=fields["action"]
                 if action=="pair_enroll":
                     secret=pairing.enroll(account)
-                    return self.send_page(200,f\'<h1>Exporter enrollment</h1><p>Keep this secret private. Do not screenshot or send it to anyone.</p><p>Account key: <code>{escape(account.account_key)}</code></p><p>Enrollment secret: <code>{secret}</code></p><p><a href="./">Return to accounts</a></p>\')
+                    return self.send_page(200,f'<h1>Exporter enrollment</h1><p>Keep this secret private. Do not screenshot or send it to anyone.</p><p>Account key: <code>{escape(account.account_key)}</code></p><p>Enrollment secret: <code>{secret}</code></p><p><a href="./">Return to accounts</a></p>')
                 if action=="pair_challenge":
                     nonce=pairing.challenge(account)
-                    return self.send_page(200,f\'<h1>Five-minute challenge</h1><p>Account key: <code>{escape(account.account_key)}</code></p><p>Challenge: <code>{nonce}</code></p><p><a href="./">Return to accounts to submit proof</a></p>\')
+                    return self.send_page(200,f'<h1>Five-minute challenge</h1><p>Account key: <code>{escape(account.account_key)}</code></p><p>Challenge: <code>{nonce}</code></p><p><a href="./">Return to accounts to submit proof</a></p>')
                 if action=="pair_verify" and not pairing.verify(account,fields.get("response","")):
-                    return self.send_page(400,\'<p>Proof rejected. Generate a new challenge.</p><a href="./">Return to accounts</a>\')
+                    return self.send_page(400,'<p>Proof rejected. Generate a new challenge.</p><a href="./">Return to accounts</a>')
                 if action=="pair_revoke":pairing.revoke(account)
             elif fields.get("action")=="remove" and fields.get("confirm")=="yes":
                 row=next((r for r in store.list_accounts() if r["account_key"]==fields.get("key")),None)
