@@ -115,8 +115,10 @@ class PurchaseStore:
             ).fetchone()
             return {"found": row is not None, "purchased": row[0] if row else None}
 
-    def household_review(self, limit=25, offset=0):
-        """List unassigned receipts and aggregate counts, without addresses or payment data."""
+    def household_review(self, limit=25, offset=0, household="unknown"):
+        """List receipts for one effective household, without addresses or payment data."""
+        if household not in ("tulsa", "rexburg", "unknown"):
+            raise ValueError("Invalid household")
         if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
             raise ValueError("Invalid pagination")
         with closing(self._connect()) as conn:
@@ -127,15 +129,17 @@ class PurchaseStore:
                 GROUP BY COALESCE(o.household,r.household)
             """))
             rows = conn.execute("""
-                SELECT r.retailer,r.receipt_id,r.purchased,r.total_cents,r.household
+                SELECT r.retailer,r.receipt_id,r.purchased,r.total_cents,r.household,
+                       COALESCE(o.household,r.household), o.household IS NOT NULL
                 FROM receipts r LEFT JOIN household_overrides o USING (retailer,receipt_id)
-                WHERE COALESCE(o.household,r.household)='unknown'
+                WHERE COALESCE(o.household,r.household)=?
                 ORDER BY r.purchased DESC,r.retailer,r.receipt_id LIMIT ? OFFSET ?
-            """, (limit,offset)).fetchall()
+            """, (household,limit,offset)).fetchall()
             return {"counts": {k: counts.get(k,0) for k in ("tulsa","rexburg","unknown")},
-                    "offset": offset, "limit": limit, "receipts": [
-                        {"retailer": r, "receipt_id": i, "purchased": d, "total_cents": t, "source_household": h}
-                        for r,i,d,t,h in rows]}
+                    "offset": offset, "limit": limit, "household": household, "receipts": [
+                        {"retailer": r, "receipt_id": i, "purchased": d, "total_cents": t, "source_household": h,
+                         "effective_household": e, "manual_override": bool(m)}
+                        for r,i,d,t,h,e,m in rows]}
 
     def set_household_override(self, retailer, receipt_id, household, expected_household):
         """Set a reversible exact-receipt override; None restores exporter evidence."""
