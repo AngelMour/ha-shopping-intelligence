@@ -8,6 +8,10 @@ import re
 import sys
 import argparse
 import threading
+import os
+from pathlib import Path
+import ctypes
+from ctypes import wintypes
 import paho.mqtt.client as mqtt
 
 def publish_report(host, port, ca, username, password, account_key, payload, signature):
@@ -40,6 +44,38 @@ def publish_report(host, port, ca, username, password, account_key, payload, sig
         client.disconnect()
         client.loop_stop()
 
+def windows_password(account_key):
+    """Decrypt DPAPI CurrentUser data written by ConvertFrom-SecureString."""
+    if os.name!="nt" or not re.fullmatch(r"[0-9a-f]{32}",account_key):
+        raise ValueError("Windows account-bound credential required")
+    path=Path(os.environ["LOCALAPPDATA"])/"ShoppingIntelligence"/"MQTT"/(account_key+".dpapi")
+    with path.open("rb") as f:
+        raw=f.read(16385)
+    if len(raw)>16384:
+        raise ValueError("Credential file too large")
+    encrypted=bytes.fromhex(raw.decode("ascii").strip())
+    class Blob(ctypes.Structure):
+        _fields_=[("cbData",wintypes.DWORD),("pbData",ctypes.POINTER(ctypes.c_ubyte))]
+    buffer=(ctypes.c_ubyte*len(encrypted)).from_buffer_copy(encrypted)
+    source=Blob(len(encrypted),buffer)
+    target=Blob()
+    crypt=ctypes.WinDLL("crypt32",use_last_error=True)
+    kernel=ctypes.WinDLL("kernel32",use_last_error=True)
+    crypt.CryptUnprotectData.argtypes=[ctypes.POINTER(Blob),ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,wintypes.DWORD,ctypes.POINTER(Blob)]
+    crypt.CryptUnprotectData.restype=wintypes.BOOL
+    kernel.LocalFree.argtypes=[ctypes.c_void_p]
+    kernel.LocalFree.restype=ctypes.c_void_p
+    if not crypt.CryptUnprotectData(ctypes.byref(source),None,None,None,None,1,ctypes.byref(target)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        password=ctypes.string_at(target.pbData,target.cbData).decode("utf-16-le")
+        if not 32<=len(password)<=128:
+            raise ValueError("Invalid dedicated password length")
+        return password
+    finally:
+        ctypes.memset(target.pbData,0,target.cbData)
+        kernel.LocalFree(target.pbData)
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host",required=True)
@@ -47,6 +83,7 @@ def main():
     parser.add_argument("--ca",required=True)
     parser.add_argument("--username",required=True)
     parser.add_argument("--account-key",required=True)
+    parser.add_argument("--stored-password",action="store_true",help="Use Windows CurrentUser DPAPI credential")
     args=parser.parse_args()
     try:
         raw=sys.stdin.buffer.read(4097)
@@ -55,7 +92,9 @@ def main():
         lines=raw.decode("utf-8-sig").strip().splitlines()
         if len(lines)!=2:
             raise ValueError("Expected signed payload and signature on separate lines")
-        password=getpass.getpass("Dedicated MQTT password: ")
+        password=windows_password(args.account_key) if args.stored_password else getpass.getpass("Dedicated MQTT password: ")
+        if args.stored_password and args.username!="exporter_"+args.account_key:
+            raise ValueError("Stored password requires matching dedicated exporter identity")
         publish_report(args.host,args.port,args.ca,args.username,password,args.account_key,*lines)
         print("Broker acknowledged report; companion acceptance not yet confirmed.")
         return 0
