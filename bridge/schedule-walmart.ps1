@@ -53,7 +53,17 @@ try {
   # Use process-level redirection and check the actual Node exit code.
   $errLog=Join-Path $dir 'last-sync-error.log'
   if (!(Test-Path $script)) { throw 'Collection script missing' }
-  $p=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --collect --changed') -RedirectStandardOutput $log -RedirectStandardError $errLog -WindowStyle Hidden -Wait -PassThru
+  $p=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --collect --changed') -RedirectStandardOutput $log -RedirectStandardError $errLog -WindowStyle Hidden -PassThru
+  try {
+    Start-Sleep -Seconds 5
+    if (!$p.HasExited) {
+      Start-Process 'chrome.exe' -ArgumentList 'chrome-extension://bndkihecbbkoligeekekdgommmdllfpe/dashboard.html' -ErrorAction Stop
+    }
+  } catch {
+    Add-Content -Path $errLog -Value 'Chrome wake-up launch failed; checking existing connection.'
+  }
+  $p.WaitForExit()
+  $p.Refresh()
   $code=$p.ExitCode
   Add-Content -Path $log -Value ("Node exit code: " + $code)
   if ($code -ne 0) {
