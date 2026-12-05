@@ -1,5 +1,5 @@
 name: Shopping Intelligence Companion (Preview)
-version: "0.3.0-alpha.9"
+version: "0.3.0-alpha.10"
 slug: shopping_intelligence_companion
 description: Isolated local retailer account management preview; no live collection.
 url: https://github.com/AngelMour/ha-shopping-intelligence
@@ -14,13 +14,17 @@ ingress_port: 8099
 panel_icon: mdi:cart-outline
 panel_title: Shopping Companion
 panel_admin: true
+map:
+  - share:rw
 options:
+  health_export_enabled: false
   mqtt_enabled: false
   mqtt_host: ""
   mqtt_port: 8883
   mqtt_owner: ""
   mqtt_account_key: ""
 schema:
+  health_export_enabled: bool
   mqtt_enabled: bool
   mqtt_host: str
   mqtt_port: port
