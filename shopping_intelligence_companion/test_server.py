@@ -63,3 +63,34 @@ class PreviewTests(unittest.TestCase):
         fields["confirm"]="yes"
         self.assertEqual(self.request("POST",fields=fields)[0],303)
         self.assertNotIn("Synthetic",self.request()[1])
+
+    def test_pairing_http_roundtrip(self):
+        import re
+        from pairing import proof
+        self.add()
+        row=server.Handler.store(None,"fixture-a").list_accounts()[0]
+        key=row["account_key"]
+        fields={"csrf":server.csrf("fixture-a"),"key":key}
+        status,body=self.request("POST",fields={**fields,"action":"pair_enroll"})
+        self.assertEqual(status,200)
+        secret=re.search(r"Enrollment secret: <code>([0-9a-f]{64})</code>",body).group(1)
+        self.assertNotIn(secret,self.request()[1])
+        status,body=self.request("POST",fields={**fields,"action":"pair_challenge"})
+        self.assertEqual(status,200)
+        nonce=re.search(r"Challenge: <code>([0-9a-f]{64})</code>",body).group(1)
+        response=proof(secret,key,nonce)
+        self.assertEqual(self.request("POST",fields={**fields,"action":"pair_verify","response":response})[0],303)
+        self.assertEqual(self.request("POST",fields={**fields,"action":"pair_verify","response":response})[0],400)
+        self.assertIn("Enrollment: Enrolled",self.request()[1])
+        self.assertNotIn("Last proof: Never",self.request()[1])
+        self.assertIn("Not connected",self.request()[1])
+        self.assertEqual(self.request("POST",fields={**fields,"action":"pair_revoke"})[0],303)
+        self.assertIn("Enrollment: Not enrolled",self.request()[1])
+
+    def test_pairing_http_user_and_csrf_isolation(self):
+        self.add()
+        key=server.Handler.store(None,"fixture-a").list_accounts()[0]["account_key"]
+        for action in ("pair_enroll","pair_challenge","pair_verify","pair_revoke"):
+            fields={"action":action,"key":key,"csrf":server.csrf("fixture-b")}
+            self.assertEqual(self.request("POST",user="fixture-b",fields=fields)[0],400)
+            self.assertEqual(self.request("POST",fields=fields)[0],403)
