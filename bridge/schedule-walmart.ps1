@@ -89,8 +89,12 @@ function Send-SignedSyncReport([int]$CollectionCode) {
   Remove-Item Env:SHOPPING_HA_TOKEN,Env:WALMART_INVOICE_MCP_TOKEN,Env:SHOPPING_HA_URL -ErrorAction SilentlyContinue
   $signed=@(& $signer -Action Report -AccountKey $settings.accountKey -Outcome $report.outcome -Discovered $report.discovered -Accepted $report.accepted -Unchanged $report.unchanged -Failed $report.failed)
   if ($signed.Count -ne 2) { throw 'Signer did not return a report envelope' }
-  $reply=$signed | & $python $publisher --host $settings.brokerHost --port $settings.brokerPort --ca $ca --username ("exporter_"+$settings.accountKey) --account-key $settings.accountKey --stored-password --require-companion-ack
-  if ($LASTEXITCODE -ne 0) { throw 'Companion acknowledgment not confirmed' }
+  $previousEncoding=$OutputEncoding
+  try {
+    $OutputEncoding=New-Object System.Text.UTF8Encoding($false)
+    $reply=$signed | & $python $publisher --host $settings.brokerHost --port $settings.brokerPort --ca $ca --username ("exporter_"+$settings.accountKey) --account-key $settings.accountKey --stored-password --require-companion-ack
+    if ($LASTEXITCODE -ne 0) { throw 'Companion acknowledgment not confirmed' }
+  } finally { $OutputEncoding=$previousEncoding }
   Note 'Signed sync report acknowledged by Companion.'
 }
 
