@@ -1,7 +1,7 @@
 """Local receipt store; independent of Home Assistant Recorder."""
 import sqlite3
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime, timezone
 from statistics import median
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -39,6 +39,13 @@ class PurchaseStore:
             ):
                 if column not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            conn.execute("""CREATE TABLE IF NOT EXISTS sync_status (
+                retailer TEXT PRIMARY KEY, status TEXT NOT NULL,
+                last_attempt TEXT NOT NULL, last_success TEXT)""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS recommendation_dismissals (
+                household TEXT NOT NULL, retailer TEXT NOT NULL, product_key TEXT NOT NULL,
+                last_purchase TEXT NOT NULL, until_date TEXT NOT NULL,
+                PRIMARY KEY (household, retailer, product_key, last_purchase))""")
             conn.commit()
         except Exception:
             conn.rollback()
@@ -103,6 +110,44 @@ class PurchaseStore:
             ).fetchone()
             return {"found": row is not None, "purchased": row[0] if row else None}
 
+    def record_sync(self, retailer, status, attempted):
+        if retailer not in RETAILERS or status not in {"ok", "failed"}:
+            raise ValueError("Invalid sync status")
+        stamp = datetime.fromisoformat(attempted.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            raise ValueError("Timezone required")
+        stamp = stamp.astimezone(timezone.utc).isoformat(timespec="microseconds")
+        with closing(self._connect()) as conn, conn:
+            conn.execute("""INSERT INTO sync_status VALUES (?, ?, ?, ?)
+                ON CONFLICT(retailer) DO UPDATE SET
+                status=CASE WHEN excluded.last_attempt >= sync_status.last_attempt THEN excluded.status ELSE sync_status.status END,
+                last_attempt=MAX(sync_status.last_attempt, excluded.last_attempt),
+                last_success=CASE WHEN excluded.last_success IS NOT NULL AND
+                (sync_status.last_success IS NULL OR excluded.last_success > sync_status.last_success)
+                THEN excluded.last_success ELSE sync_status.last_success END""",
+                (retailer, status, stamp, stamp if status == "ok" else None))
+
+    def sync_status(self):
+        with closing(self._connect()) as conn:
+            return {r: {"status": s, "last_attempt": a, "last_success": t}
+                    for r, s, a, t in conn.execute("SELECT retailer,status,last_attempt,last_success FROM sync_status")}
+
+    def dismiss(self, household, retailer, product_key, last_purchase, today, days):
+        if household not in {"tulsa", "rexburg"} or retailer not in RETAILERS:
+            raise ValueError("Invalid household or retailer")
+        purchased = date.fromisoformat(last_purchase).isoformat()
+        until = (date.fromisoformat(today) + timedelta(days=days)).isoformat()
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM recommendation_dismissals WHERE until_date<=?", (today,))
+            conn.execute("INSERT OR REPLACE INTO recommendation_dismissals VALUES (?,?,?,?,?)",
+                         (household, retailer, product_key, purchased, until))
+
+    def restore_dismissals(self, household):
+        if household not in {"tulsa", "rexburg"}:
+            raise ValueError("Invalid household")
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM recommendation_dismissals WHERE household=?", (household,))
+
     def recommendations(self, household, today, limit=20):
         """Conservative purchase-cycle estimates, not measured inventory."""
         if household not in {"tulsa", "rexburg"}:
@@ -117,6 +162,10 @@ class PurchaseStore:
                 AND i.product_id <> ''
                 ORDER BY r.purchased, i.product
             """, (household, cutoff, today.isoformat())).fetchall()
+            dismissed = set(conn.execute(
+                "SELECT retailer,product_key,last_purchase FROM recommendation_dismissals WHERE household=? AND until_date>?",
+                (household, today.isoformat()),
+            ).fetchall())
         groups = {}
         for retailer, product_id, name, purchased, quantity in rows:
             family = PRODUCT_GROUPS.get((retailer, product_id))
@@ -159,8 +208,11 @@ class PurchaseStore:
                 "status": "review" if remaining < -min(14, cycle) else "overdue" if remaining < 0 else "due_today" if remaining == 0 else "upcoming",
                 "confidence": "higher" if len(dates) >= 6 and variability <= 0.25 else "moderate",
             })
+        before = len(results)
+        results = [r for r in results if (r["retailer"], r["product_group"] or r["product_id"], r["last_purchase"]) not in dismissed]
+        hidden_count = before - len(results)
         results.sort(key=lambda x: (x["status"] == "review", x["confidence"] != "higher", x["days_until_expected"], -x["purchase_days"], x["product"]))
-        return {"household": household, "as_of": today.isoformat(), "candidate_count": len(results),
+        return {"household": household, "as_of": today.isoformat(), "candidate_count": len(results), "dismissed_count": hidden_count,
                 "counts": {status: sum(r["status"] == status for r in results) for status in ("overdue", "due_today", "upcoming", "review")},
                 "recommendations": results[:limit]}
 
