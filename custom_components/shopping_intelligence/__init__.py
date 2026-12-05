@@ -60,7 +60,7 @@ async def async_setup_entry(hass, entry):
     )
     async def household_review(call):
         return await hass.async_add_executor_job(
-            coordinator.store.household_review, call.data["limit"], call.data["offset"]
+            coordinator.store.household_review, call.data["limit"], call.data["offset"], call.data["household"]
         )
 
     async_register_admin_service(
@@ -68,6 +68,7 @@ async def async_setup_entry(hass, entry):
         schema=vol.Schema({
             vol.Optional("limit", default=25): vol.All(int, vol.Range(min=1, max=100)),
             vol.Optional("offset", default=0): vol.All(int, vol.Range(min=0)),
+            vol.Optional("household", default="unknown"): vol.In(("tulsa", "rexburg", "unknown")),
         }),
         supports_response=SupportsResponse.ONLY,
     )
