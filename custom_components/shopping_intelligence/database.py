@@ -7,6 +7,13 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 RETAILERS = {"walmart", "costco", "sams_club"}
+# Explicit substitution group; never merge by fuzzy name similarity.
+PRODUCT_GROUPS = {
+    ("walmart", "44390948"): "fresh_bananas",
+    ("walmart", "51259338"): "fresh_bananas",
+}
+GROUP_NAMES = {"fresh_bananas": "Fresh bananas (regular or organic)"}
+
 
 class PurchaseStore:
     def __init__(self, path: str):
@@ -112,10 +119,12 @@ class PurchaseStore:
             """, (household, cutoff, today.isoformat())).fetchall()
         groups = {}
         for retailer, product_id, name, purchased in rows:
-            key = (retailer, product_id)
-            group = groups.setdefault(key, {"dates": set(), "name": name})
+            family = PRODUCT_GROUPS.get((retailer, product_id))
+            key = (retailer, family or product_id)
+            group = groups.setdefault(key, {"dates": set(), "name": name, "ids": set(), "family": family})
             group["dates"].add(date.fromisoformat(purchased))
-            group["name"] = name
+            group["ids"].add(product_id)
+            group["name"] = GROUP_NAMES[family] if family else name
         results = []
         for (retailer, product_id), group in groups.items():
             dates = sorted(group["dates"])
@@ -136,14 +145,15 @@ class PurchaseStore:
             if remaining > 7:
                 continue
             results.append({
-                "retailer": retailer, "product_id": product_id, "product": group["name"],
+                "retailer": retailer, "product_id": product_id if not group["family"] else None,
+                "product_group": group["family"], "source_product_ids": sorted(group["ids"]), "product": group["name"],
                 "purchase_days": len(dates), "median_interval_days": cycle,
                 "last_purchase": dates[-1].isoformat(), "expected_date": due.isoformat(),
                 "days_until_expected": remaining,
-                "status": "overdue" if remaining < 0 else "due_today" if remaining == 0 else "upcoming",
+                "status": "review" if remaining < -min(14, cycle) else "overdue" if remaining < 0 else "due_today" if remaining == 0 else "upcoming",
                 "confidence": "higher" if len(dates) >= 6 and variability <= 0.25 else "moderate",
             })
-        results.sort(key=lambda x: (x["confidence"] != "higher", x["days_until_expected"], -x["purchase_days"], x["product"]))
+        results.sort(key=lambda x: (x["status"] == "review", x["confidence"] != "higher", x["days_until_expected"], -x["purchase_days"], x["product"]))
         return {"household": household, "as_of": today.isoformat(), "candidate_count": len(results), "recommendations": results[:limit]}
 
     def summary(self, month: str):
