@@ -46,9 +46,10 @@ def save_credentials(data,owner,account_key,password,certificate):
     """Store one account's credentials atomically; never replace existing enrollment."""
     if not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f]{32}",account_key):
         raise ValueError("Invalid binding")
+    password=password.strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}",password):
         raise ValueError("Invalid password")
-    certificate=certificate.strip()+"\n"
+    certificate=certificate.replace("\r\n","\n").replace("\r","\n").strip()+"\n"
     if len(certificate)>4096 or not re.fullmatch(r"-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n\r]+-----END CERTIFICATE-----\n",certificate):
         raise ValueError("Invalid CA certificate")
     ssl.create_default_context(cadata=certificate)
