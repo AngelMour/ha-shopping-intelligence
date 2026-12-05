@@ -1,0 +1,40 @@
+# Run interactively under the Windows account that owns the Chrome profile.
+param([switch]$Install)
+$ErrorActionPreference = 'Stop'
+$dir = Join-Path $env:LOCALAPPDATA 'ShoppingIntelligence'
+$config = Join-Path $dir 'credentials.xml'
+$script = Join-Path $HOME 'walmart-sync.mjs'
+if ($Install) {
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  if (!(Test-Path $script)) { throw 'Download walmart-sync.mjs first.' }
+  $url = Read-Host 'Home Assistant HTTPS base URL'
+  $ha = Read-Host 'Home Assistant access token' -AsSecureString
+  $wm = Read-Host 'Walmart MCP pairing token' -AsSecureString
+  [pscustomobject]@{Url=$url;HA=$ha;Walmart=$wm} | Export-Clixml -Path $config
+  $node = (Get-Command node.exe -ErrorAction Stop).Source
+  Set-Content -Path (Join-Path $dir 'node-path.txt') -Value $node
+  $action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument ('-NoProfile -File "' + $PSCommandPath + '"')
+  $trigger = New-ScheduledTaskTrigger -Daily -At 7pm
+  $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+  $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -StartWhenAvailable
+  Register-ScheduledTask -TaskName 'Shopping Intelligence Walmart Sync' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+  Write-Output 'Daily task registered for 7 PM. Chrome and your Windows session must be available.'
+  exit
+}
+$cfg = Import-Clixml $config
+function Reveal([Security.SecureString]$s) {
+  $p = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
+  try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($p) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($p) }
+}
+try {
+  $env:SHOPPING_HA_URL=$cfg.Url
+  $env:SHOPPING_HA_TOKEN=Reveal $cfg.HA
+  $env:WALMART_INVOICE_MCP_TOKEN=Reveal $cfg.Walmart
+  $node=(Get-Content (Join-Path $dir 'node-path.txt') -Raw).Trim()
+  $log=Join-Path $dir 'last-sync.log'
+  & $node $script --all *> $log
+  $code=$LASTEXITCODE
+} finally {
+  Remove-Item Env:SHOPPING_HA_TOKEN,Env:WALMART_INVOICE_MCP_TOKEN,Env:SHOPPING_HA_URL -ErrorAction SilentlyContinue
+}
+exit $code
