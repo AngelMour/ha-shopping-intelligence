@@ -28,8 +28,9 @@ def page(rows,user):
         label=escape(row["label"])
         retailer=escape(RETAILERS.get(row["retailer"],row["retailer"]))
         household=escape(HOUSEHOLDS.get(row["household"],row["household"]))
+        setup = """<details><summary>Connection setup</summary><ol><li><a href="https://www.walmart.com/orders" target="_blank" rel="noopener noreferrer">Open Walmart purchase history</a> and sign in on Walmart\'s own website.</li><li>Verify the correct retailer account and complete any security prompts yourself.</li><li>Use your existing local invoice exporter to save receipts, subject to Walmart access requirements.</li></ol><p>Opening Walmart does not authorize this app. No browser session or password is shared. Automatic connection verification is not yet available.</p></details>""" if row["retailer"] == "walmart" else "<p>Connection setup is not available for this retailer yet.</p>"
         cards.append(f"""<article><div><strong>{label}</strong><p>{retailer} · {household}</p>
-        <p>Not connected · No collection configured</p></div>
+        <p>Not connected · No collection configured</p>{setup}</div>
         <form method="post" action="./">
         <input type="hidden" name="csrf" value="{token}">
         <input type="hidden" name="action" value="remove">
@@ -44,9 +45,9 @@ p{margin:5px 0;color:var(--muted)}section,article{border:1px solid var(--border)
 article{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
 label{display:block;margin:12px 0 5px}select,input:not([type=checkbox]),button{font:inherit;padding:10px;border:1px solid var(--border);border-radius:9px;box-sizing:border-box}
 select,input:not([type=checkbox]){width:100%}button{background:#466b36;color:white;cursor:pointer;margin-top:12px}.secondary{background:transparent;color:inherit}.confirm{font-size:12px}
-.notice{color:var(--muted);font-size:13px}.status{display:inline-block;padding:4px 8px;border:1px solid var(--border);border-radius:12px}
+details{margin:12px 0;max-width:480px}summary{cursor:pointer;color:inherit;font-weight:600}a{color:inherit;text-decoration:underline}li{margin:8px 0}.notice{color:var(--muted);font-size:13px}.status{display:inline-block;padding:4px 8px;border:1px solid var(--border);border-radius:12px}
 </style></head><body><header class="brand"><img alt="" src="data:image/png;base64,"""+BRAND+""""><div><h1>Shopping Intelligence Companion</h1><p>Development preview</p></div></header>
-<section><strong>Local account management</strong><p>Retailer sign-in and automatic collection are not enabled. Your existing importer is unaffected.</p></section>
+<section><strong>Local account management</strong><p>Guided Walmart sign-in is available on its official website. Direct account authorization and automatic collection in this app are not enabled. Your existing importer is unaffected.</p></section>
 <h2>Retailer accounts</h2>"""+("".join(cards) or "<p>No accounts configured for this Home Assistant user.</p>")+f"""
 <section><h2>Add account</h2><form method="post" action="./">
 <input type="hidden" name="csrf" value="{token}"><input type="hidden" name="action" value="add">
