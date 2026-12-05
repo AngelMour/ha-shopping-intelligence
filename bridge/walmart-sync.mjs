@@ -1,6 +1,6 @@
 // Import only with explicit --one or --all; otherwise preview.
 const mode=process.argv.slice(2);
-if(mode.some(x=>!["--one","--all"].includes(x))||mode.length>1)throw new Error("Use no flag, --one, or --all");
+if(mode.some(x=>!["--one","--all","--changed"].includes(x))||mode.length>1)throw new Error("Use no flag, --one, --all, or --changed");
 const write=mode.length===1;
 const haToken=process.env.SHOPPING_HA_TOKEN;
 let endpoint;
@@ -17,6 +17,18 @@ async function send(receipt){
 }
 import { spawn } from "node:child_process";
 import readline from "node:readline";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+const digest=x=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
+function cache(){
+ const dir=join(process.env.LOCALAPPDATA,"ShoppingIntelligence");
+ mkdirSync(dir,{recursive:true});
+ const file=join(dir,"receipt-checkpoints.json");
+ let entries={};
+ try{const obj=JSON.parse(readFileSync(file,"utf8"));if(obj.version===1&&obj.endpoint===digest(endpoint.href)&&obj.entries&&typeof obj.entries==="object")entries=obj.entries;}catch(e){if(e.code!=="ENOENT")console.log("Checkpoint unreadable; full resync required.");}
+ return {entries,save(){writeFileSync(file+".tmp",JSON.stringify({version:1,endpoint:digest(endpoint.href),entries}));renameSync(file+".tmp",file);}};
+}
 const token=process.env.WALMART_INVOICE_MCP_TOKEN;
 if(!token) throw new Error("Set WALMART_INVOICE_MCP_TOKEN first.");
 const child=spawn("cmd.exe",["/d","/c","walmart-invoice-mcp.cmd --port 8924"],{env:Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^SHOPPING_HA_/i.test(k))),stdio:["pipe","pipe","inherit"],windowsHide:true});
@@ -90,9 +102,11 @@ try{
  else {
  if(!receipts.length)throw new Error("No eligible receipts");
  if(stats.duplicateIds)throw new Error("Unexpected duplicate IDs; refusing import");
- const selected=mode[0]==="--one"?receipts.slice(0,1):receipts;
+ const checkpoint=cache();
+ const selected=mode[0]==="--one"?receipts.slice(0,1):mode[0]==="--changed"?receipts.filter(r=>checkpoint.entries[digest(r.receipt_id)]!==digest(r)):receipts;
+ console.log("Receipts requiring transfer:",selected.length,"of",receipts.length);
  let count=0;
- for(const receipt of selected){await send(receipt);count++;console.log("Accepted by Home Assistant:",count,"/",selected.length);}
+ for(const receipt of selected){await send(receipt);checkpoint.entries[digest(receipt.receipt_id)]=digest(receipt);checkpoint.save();count++;console.log("Accepted by Home Assistant:",count,"/",selected.length);}
  console.log("Import complete:",count,"receipts. Household labels applied from explicit address evidence.");
  }
 }catch(e){console.error("Import stopped:",e.message);process.exitCode=1;}
