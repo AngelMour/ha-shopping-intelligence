@@ -8,7 +8,7 @@ import sys
 import tempfile
 import threading
 import time
-import paho.mqtt.client as mqtt
+import subprocess
 
 root=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(root/"shopping_intelligence_companion"))
@@ -16,6 +16,7 @@ from connector_lab.contracts import Account
 from connector_lab.state_store import StateStore
 from pairing import Pairing, proof
 from report_receiver import ReportReceiver
+from mqtt_subscriber import Subscriber
 spec=importlib.util.spec_from_file_location("publisher",root/"tools/publish-report.py")
 publisher=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(publisher)
@@ -33,21 +34,18 @@ with tempfile.TemporaryDirectory() as folder:
     secret=pairing.enroll(account)
     assert pairing.verify(account,proof(secret,key,pairing.challenge(account)))
     receiver=ReportReceiver([(account,pairing)])
-    received,ready=threading.Event(),threading.Event()
+    received=threading.Event()
     results=[]
-    def on_message(_c,_u,msg):
-        results.append(receiver.receive(msg.topic,msg.payload,retained=msg.retain))
-        received.set()
-    c=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,protocol=mqtt.MQTTv5)
-    c.username_pw_set("companion","fixture-companion-only")
-    c.tls_set(ca_certs=ca)
-    c.on_connect=lambda client,_u,_f,reason,_p: client.subscribe(topic,qos=1) if not reason.is_failure else None
-    c.on_subscribe=lambda _c,_u,_m,reasons,_p:ready.set() if not reasons[0].is_failure else None
-    c.on_message=on_message
+    class RecordingReceiver:
+        def receive(self,topic,raw,*,retained=False):
+            result=receiver.receive(topic,raw,retained=retained)
+            results.append(result)
+            received.set()
+            return result
+    subscriber=Subscriber("localhost",port,ca,"companion","fixture-companion-only",RecordingReceiver())
     try:
-        c.connect("localhost",port,10)
-        c.loop_start()
-        assert ready.wait(5),"Subscriber not ready"
+        subscriber.start()
+        assert subscriber.ready.wait(15),"Subscriber not ready"
         def signed(sequence):
             payload=json.dumps(dict(sequence=sequence,sent_at=int(time.time()),outcome="complete",discovered=5,accepted=2,unchanged=3,failed=0),separators=(",",":"))
             signature=hmac.new(bytes.fromhex(secret),("shopping-intelligence:report:v1:"+key+":"+payload).encode(),hashlib.sha256).hexdigest()
@@ -67,10 +65,20 @@ with tempfile.TemporaryDirectory() as folder:
         send(payload2,sig2,True)
         assert Pairing(store).latest_report(account)["report"]["sequence"]==2
         assert store.list_accounts()[0]["last_success"] is None
+        # Stop only the disposable CI broker; verify loss and resubscription.
+        broker=sys.argv[3]
+        subprocess.run(["docker","stop","--time","1",broker],check=True)
+        deadline=time.monotonic()+15
+        while subscriber.ready.is_set() and time.monotonic()<deadline:
+            time.sleep(.1)
+        assert not subscriber.ready.is_set(),"Disconnect not detected"
+        subprocess.run(["docker","start",broker],check=True)
+        assert subscriber.ready.wait(30),"Subscriber did not reconnect"
+        send(*signed(3),True)
+        assert Pairing(store).latest_report(account)["report"]["sequence"]==3
         pairing.revoke(account)
-        send(*signed(3),False)
+        send(*signed(4),False)
         assert pairing.latest_report(account) is None
         print("End-to-end TLS publisher, receiver, persistence, replay, forgery and revocation passed")
     finally:
-        c.disconnect()
-        c.loop_stop()
+        subscriber.stop()
