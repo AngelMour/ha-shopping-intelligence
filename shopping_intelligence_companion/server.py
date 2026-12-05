@@ -206,6 +206,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         user=self.identity()
         if user is None:return
+        if self.path=="/calibration":
+            if not REVIEW.allowed(user):
+                return self.send_page(403,"Receipt review is disabled or access is denied.")
+            try:
+                result=REVIEW.call(user,{"operation":"calibration"})
+                body=json.dumps(result,separators=(",",":")).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type","application/json; charset=utf-8")
+                self.send_header("Cache-Control","no-store")
+                self.send_header("X-Content-Type-Options","nosniff")
+                self.send_header("Content-Length",str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            except (ReviewError,ValueError,KeyError,TypeError):
+                return self.send_page(503,"Calibration unavailable.")
         if self.path.split("?")[0]=="/review":
             if not REVIEW.allowed(user):
                 return self.send_page(403,"Receipt review is disabled or access is denied.")
