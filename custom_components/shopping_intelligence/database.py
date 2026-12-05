@@ -84,6 +84,17 @@ class PurchaseStore:
             result = conn.execute("DELETE FROM receipts WHERE retailer=? AND receipt_id=?", (retailer, receipt_id))
             return result.rowcount == 1
 
+    def lookup_receipt(self, retailer, receipt_id):
+        """Read only an exact retailer/receipt pair; no item or payment details."""
+        if retailer not in RETAILERS or not isinstance(receipt_id, str) or not receipt_id.strip():
+            raise ValueError("Invalid receipt identifier")
+        with closing(sqlite3.connect(Path(self.path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as conn:
+            row = conn.execute(
+                "SELECT purchased FROM receipts WHERE retailer=? AND receipt_id=?",
+                (retailer, receipt_id.strip()),
+            ).fetchone()
+            return {"found": row is not None, "purchased": row[0] if row else None}
+
     def summary(self, month: str):
         with closing(self._connect()) as conn:
             counts = dict(conn.execute("SELECT retailer, SUM(total_cents) FROM receipts WHERE substr(purchased,1,7)=? GROUP BY retailer", (month,)))
