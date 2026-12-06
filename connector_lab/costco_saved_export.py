@@ -23,7 +23,14 @@ def normalize(record):
         if not isinstance(rid, str) or not re.fullmatch(r"[0-9]{8,64}", rid):
             raise ValueError()
         raw_date = record.get("transactionDate")
-        purchased = datetime.strptime(raw_date, "%m/%d/%Y").date().isoformat()
+        if not isinstance(raw_date, str):
+            raise ValueError()
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw_date):
+            purchased = datetime.strptime(raw_date, "%Y-%m-%d").date().isoformat()
+        elif re.fullmatch(r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}", raw_date):
+            purchased = datetime.strptime(raw_date, "%m/%d/%Y").date().isoformat()
+        else:
+            raise ValueError()
         total = money(record.get("total"))
         subtotal = Decimal(money(record.get("subTotal")))
         tax = Decimal(money(record.get("taxes")))
