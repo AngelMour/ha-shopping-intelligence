@@ -69,3 +69,32 @@ class ImportTests(unittest.TestCase):
             with patch("sys.argv",["costco_import",str(path),"--all"]),patch("connector_lab.costco_import.HomeAssistant") as client:
                 self.assertEqual(main(),1)
                 client.assert_not_called()
+
+    def test_verify_only_no_writes(self):
+        ha = FakeHA()
+        ha.records["0"] = self.rows[0]
+        progress = []
+        self.assertEqual(transfer(ha,self.rows,progress=progress.append,verify_only=True),
+                         {"selected":3,"existing":1,"imported":0,"verified":1})
+        self.assertEqual(ha.calls,["lookup_receipt"]*3)
+        self.assertEqual(len(progress),3)
+
+    def test_retry_read_only(self):
+        from urllib.error import HTTPError
+        ha = HomeAssistant("https://example.invalid","fixture")
+        error = HTTPError("https://example.invalid",503,"private",{},None)
+        with patch.object(ha,"_call",side_effect=[error,{"found":True}]) as call, patch("connector_lab.costco_import.time.sleep"):
+            self.assertEqual(ha.call("lookup_receipt",{},True),{"found":True})
+            self.assertEqual(call.call_count,2)
+        with patch.object(ha,"_call",side_effect=error) as call:
+            with self.assertRaisesRegex(RuntimeError,"import_receipt: HTTP 503"):
+                ha.call("import_receipt",{})
+            self.assertEqual(call.call_count,1)
+
+    def test_auth_failure_no_retry(self):
+        from urllib.error import HTTPError
+        ha = HomeAssistant("https://example.invalid","fixture")
+        with patch.object(ha,"_call",side_effect=HTTPError("https://example.invalid",401,"private",{},None)) as call:
+            with self.assertRaisesRegex(RuntimeError,"lookup_receipt: HTTP 401"):
+                ha.call("lookup_receipt",{},True)
+            self.assertEqual(call.call_count,1)
