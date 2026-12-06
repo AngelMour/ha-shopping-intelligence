@@ -14,7 +14,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     entities = [ShoppingSensor(coordinator, entry, f"{r}_monthly_spending", f"{r.replace('_', ' ').title()} monthly spending", r) for r in RETAILERS]
     entities += [ShoppingSensor(coordinator, entry, "total_monthly_spending", "Total monthly spending", "total"), ShoppingSensor(coordinator, entry, "receipt_count", "Receipt count"), ShoppingSensor(coordinator, entry, "products_tracked", "Products tracked"), ShoppingSensor(coordinator, entry, "last_purchase", "Last purchase")]
     entities += [RecommendationSensor(coordinator, entry, household) for household in ("tulsa", "rexburg")]
-    entities.append(SyncStatusSensor(coordinator, entry))
+    entities.extend(SyncStatusSensor(coordinator, entry, retailer) for retailer in ("walmart", "costco"))
     health = CompanionHealthCoordinator(hass, entry)
     await health.async_refresh()
     entities.append(CompanionHealthSensor(health, entry))
@@ -90,17 +90,18 @@ class RecommendationSensor(CoordinatorEntity, SensorEntity):
 
 class SyncStatusSensor(CoordinatorEntity, SensorEntity):
     _attr_has_entity_name = True
-    _attr_name = "Walmart persistent sync"
     _attr_icon = "mdi:sync"
 
-    def __init__(self, coordinator, entry):
+    def __init__(self, coordinator, entry, retailer="walmart"):
         super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_walmart_persistent_sync"
+        self.retailer = retailer
+        self._attr_name = f"{retailer.title()} persistent sync"
+        self._attr_unique_id = f"{entry.entry_id}_{retailer}_persistent_sync"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Shopping Intelligence", manufacturer="Shopping Intelligence")
 
     @property
     def _sync(self):
-        return (self.coordinator.data or {}).get("sync_status", {}).get("walmart", {})
+        return (self.coordinator.data or {}).get("sync_status", {}).get(self.retailer, {})
 
     @property
     def native_value(self):
