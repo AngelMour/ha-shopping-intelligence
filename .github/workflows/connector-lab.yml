@@ -6,6 +6,7 @@ on:
       - 'tests/test_connector_lab.py'
       - 'tests/test_costco_saved_export.py'
       - 'tests/test_costco_import.py'
+      - 'tests/test_costco_inbox.py'
       - '.github/workflows/connector-lab.yml'
   pull_request:
     paths:
@@ -13,6 +14,7 @@ on:
       - 'tests/test_connector_lab.py'
       - 'tests/test_costco_saved_export.py'
       - 'tests/test_costco_import.py'
+      - 'tests/test_costco_inbox.py'
       - '.github/workflows/connector-lab.yml'
   workflow_dispatch:
 permissions:
@@ -29,3 +31,5 @@ jobs:
       - run: python -m unittest discover -s tests -p test_connector_lab.py -v
       - run: python -m unittest discover -s tests -p test_costco_saved_export.py -v
       - run: python -m unittest discover -s tests -p test_costco_import.py -v
+
+      - run: python -m unittest discover -s tests -p test_costco_inbox.py -v
