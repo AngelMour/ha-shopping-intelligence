@@ -120,3 +120,18 @@ class PurchaseTests(unittest.TestCase):
         self.store.set_household_override("walmart","legacy","rexburg","unknown")
         self.assertEqual(self.store.summary("2026-12")["monthly_cents"]["walmart"],100)
         self.assertEqual(self.store.household_review()["counts"]["rexburg"],1)
+
+    def test_costco_sync_isolation_and_failure_history(self):
+        self.store.record_sync("walmart","ok","2026-12-05T18:00:00+00:00")
+        self.store.record_sync("costco","ok","2026-12-05T19:00:00+00:00")
+        before=self.store.sync_status()
+        self.store.record_sync("costco","failed","2026-12-05T20:00:00+00:00")
+        after=self.store.sync_status()
+        self.assertEqual(after["walmart"],before["walmart"])
+        self.assertEqual(after["costco"]["status"],"failed")
+        self.assertEqual(after["costco"]["last_success"],before["costco"]["last_success"])
+        self.assertGreater(after["costco"]["last_attempt"],before["costco"]["last_attempt"])
+        self.store.record_sync("costco","ok","2026-12-05T21:00:00+00:00")
+        recovered=self.store.sync_status()["costco"]
+        self.assertEqual(recovered["status"],"ok")
+        self.assertEqual(recovered["last_success"],recovered["last_attempt"])
