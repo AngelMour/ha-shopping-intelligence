@@ -27,3 +27,8 @@ Existing Windows bridge works on the owner's installation but is not a consumer-
 4. Test clean install and reconnect, then request necessary live user validation once other gates are ready.
 
 Routine development, tests, documentation and low-risk reviewed merges may proceed autonomously. Production changes, major architecture decisions, paid services and public releases require owner approval. No private receipts or credentials in repository or CI.
+
+## Progress — 2026-12-06
+
+- PR #20 remains open; previous onboarding code head cce0778 passed Companion preview tests. Exact newer head checks not observed; no merge.
+- Clarified that the setup preview does not install or pair the desktop collector. The current Windows installer requires Node, Chrome, an interactive Windows session, a separate exporter pairing token and an HA access token. The next implementation must reduce manual configuration without exposing credentials or bundling an unreviewed dependency.
