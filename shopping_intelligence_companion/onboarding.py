@@ -7,7 +7,7 @@ def onboarding_section(rows):
     <ol>
     <li><strong>Create your account label</strong> · {account_status}. Use the Add account form below.</li>
     <li><strong>Sign in to Walmart</strong> · <a href="https://www.walmart.com/orders" target="_blank" rel="noopener noreferrer">Open Walmart purchase history</a>. Enter credentials only on Walmart's website.</li>
-    <li><strong>Connect receipt collector</strong> · Guided connection not available yet.</li>
+    <li><strong>Connect receipt collector</strong> · Guided connection not available yet. Existing desktop collectors require separate configuration; no download or pairing is initiated here.</li>
     <li><strong>Choose history and schedule</strong> · Not available until collector connection is verified.</li>
     <li><strong>Verify first import</strong> · Not verified by this setup preview.</li>
     </ol><p>Existing separately configured synchronization is unaffected. Creating a label or opening Walmart does not authorize this app.</p>
