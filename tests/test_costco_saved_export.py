@@ -105,3 +105,16 @@ class CostcoSavedExportTests(unittest.TestCase):
         for invalid in ("2026-02-30", "2026-11-21T14:04:00", "21/11/2026", None, 20261121):
             self.assertEqual(normalize(dict(record, transactionDate=invalid)), (None, "invalid_header"))
         self.assertEqual(normalize(dict(record, total=21.51)), (None, "unreconciled_total"))
+
+
+    def test_multi_unit_discount_total_not_multiplied(self):
+        item = self.record["itemArray"][0]
+        discount = {"itemNumber":"98765","itemDescription01":"/00123","unit":-2,"amount":-8}
+        record = dict(self.record, total="13.50", subTotal="12.00", itemArray=[item,discount])
+        result, reason = normalize(record)
+        self.assertIsNone(reason)
+        self.assertEqual(result["items"][0]["amount"],"12.00")
+        self.assertEqual(result["items"][0]["unit_price"],"6.00")
+        for unit in (-3,-1.5,0,1):
+            self.assertEqual(normalize(dict(record,itemArray=[item,dict(discount,unit=unit)])),(None,"financial_adjustment"))
+        self.assertEqual(normalize(dict(record,itemArray=[item,discount,dict(discount,unit=-1,amount=-1)])),(None,"financial_adjustment"))
