@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'connector_lab/**'
+      - 'bridge/schedule-costco-inbox.ps1'
       - 'tests/test_connector_lab.py'
       - 'tests/test_costco_saved_export.py'
       - 'tests/test_costco_import.py'
@@ -11,6 +12,7 @@ on:
   pull_request:
     paths:
       - 'connector_lab/**'
+      - 'bridge/schedule-costco-inbox.ps1'
       - 'tests/test_connector_lab.py'
       - 'tests/test_costco_saved_export.py'
       - 'tests/test_costco_import.py'
@@ -33,3 +35,18 @@ jobs:
       - run: python -m unittest discover -s tests -p test_costco_import.py -v
 
       - run: python -m unittest discover -s tests -p test_costco_inbox.py -v
+
+  windows-scheduler-syntax:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'bridge/schedule-costco-inbox.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Write-Error; exit 1 }
+          Get-Command New-ScheduledTaskTrigger,Register-ScheduledTask,New-ScheduledTaskSettingsSet -ErrorAction Stop | Out-Null
+          $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(15) -RepetitionInterval (New-TimeSpan -Minutes 30)
+          if ($trigger.Repetition.Interval -ne 'PT30M') { throw 'Unexpected repetition interval' }
