@@ -1,6 +1,12 @@
 # Read-only dependency check for the existing Windows collector.
 # No credentials, downloads, browser launches, scheduled tasks or network calls.
 param([switch]$Json)
+function Get-CollectorReadiness {
+    param([bool]$Node,[bool]$NodeSupported,[bool]$Chrome,[bool]$Exporter,[bool]$CollectorScript,[bool]$InteractiveSession)
+    $checks = [ordered]@{node=$Node;nodeSupported=$NodeSupported;chrome=$Chrome;exporter=$Exporter;collectorScript=$CollectorScript;interactiveSession=$InteractiveSession}
+    $checks['dependenciesReady'] = -not ($checks.Values -contains $false)
+    return $checks
+}
 $ErrorActionPreference = 'Stop'
 $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 $helper = Get-Command walmart-invoice-mcp.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -17,15 +23,7 @@ if ($node) {
         if ($LASTEXITCODE -eq 0 -and "$version" -match '^v(\d+)\.\d+\.\d+$') { $nodeSupported = [int]$Matches[1] -ge 22 }
     } catch {}
 }
-$result = [ordered]@{
-    node = [bool]$node
-    nodeSupported = $nodeSupported
-    chrome = $chromeFound
-    exporter = [bool]$helper
-    collectorScript = [bool]$scriptFound
-    interactiveSession = [Environment]::UserInteractive
-}
-$result['dependenciesReady'] = -not ($result.Values -contains $false)
+$result = Get-CollectorReadiness -Node ([bool]$node) -NodeSupported $nodeSupported -Chrome $chromeFound -Exporter ([bool]$helper) -CollectorScript $scriptFound -InteractiveSession ([Environment]::UserInteractive)
 if ($Json) { $result | ConvertTo-Json -Compress }
 else {
     foreach ($key in $result.Keys) { Write-Output ("{0}: {1}" -f $key,$result[$key]) }
