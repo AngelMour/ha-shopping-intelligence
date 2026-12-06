@@ -10,6 +10,13 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from .walmart_saved_export import money
 
+# Narrow mappings from observed receipt line pairs. Require code, reference,
+# target ID and exact target description; never use fuzzy name matching.
+TEXT_DISCOUNTS = {
+    ("390189", "/POPCORN"): ("1026583", "SKINNYPOP 28"),
+    ("361851", "/SNAPS"): ("1241841", "ORG SNAPEA"),
+}
+
 def normalize(record):
     if not isinstance(record, Mapping):
         return None, "invalid_record"
@@ -51,11 +58,14 @@ def normalize(record):
             if not amount.is_finite():
                 raise ValueError()
             if amount < 0:
-                ref = re.fullmatch(r"/\s*([0-9]{1,32})", str(line.get("itemDescription01") or "").strip())
+                label = str(line.get("itemDescription01") or "").strip()
+                ref = re.fullmatch(r"/\s*([0-9]{1,32})", label)
+                mapped = TEXT_DISCOUNTS.get((str(line.get("itemNumber") or ""), label))
+                pid, expected_name = (ref.group(1), None) if ref else (mapped or (None, None))
                 discount_qty = -Decimal(str(line.get("unit")))
-                if not ref or not discount_qty.is_finite() or discount_qty <= 0 or discount_qty != discount_qty.to_integral_value():
+                if not pid or not discount_qty.is_finite() or discount_qty <= 0 or discount_qty != discount_qty.to_integral_value():
                     return None, "financial_adjustment"
-                discounts.append((ref.group(1), Decimal(money(-amount)), discount_qty))
+                discounts.append((pid, Decimal(money(-amount)), discount_qty, expected_name))
                 continue
             amount = money(line.get("amount"))
             qty = Decimal(str(line.get("unit")))
@@ -67,11 +77,13 @@ def normalize(record):
             return None, "invalid_line"
         items.append({"line_id":str(index),"product":name.strip(),"quantity":format(qty.normalize(),"f"),"amount":amount,"product_id":pid,"unit_price":None})
     discounted_quantities = {}
-    for pid, discount, discount_qty in discounts:
+    for pid, discount, discount_qty, expected_name in discounts:
         candidates = [item for item in items if item["product_id"] == pid and Decimal(item["amount"]) > 0]
         if len(candidates) != 1:
             return None, "unmatched_or_ambiguous_discount"
         item = candidates[0]
+        if expected_name is not None and item["product"] != expected_name:
+            return None, "financial_adjustment"
         discounted_quantities[pid] = discounted_quantities.get(pid, Decimal(0)) + discount_qty
         if discounted_quantities[pid] > Decimal(item["quantity"]):
             return None, "financial_adjustment"
