@@ -20,6 +20,7 @@ from household_review import ReviewClient, ReviewError, review_page, receipt_pag
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from connector_lab.state_store import StateStore
+from onboarding import onboarding_section
 
 SUPERVISOR = "172.30.32.2"
 DATA = Path("/data/companion-preview")
@@ -169,7 +170,7 @@ label{display:block;margin:12px 0 5px}select,textarea,input:not([type=checkbox])
 select,textarea,input:not([type=checkbox]){width:100%}textarea{min-height:90px}button{background:#466b36;color:white;cursor:pointer;margin-top:12px}.secondary{background:transparent;color:inherit}.confirm{font-size:12px}
 details{margin:12px 0;max-width:480px}summary{cursor:pointer;color:inherit;font-weight:600}a{color:inherit;text-decoration:underline}li{margin:8px 0}.notice{color:var(--muted);font-size:13px}.status{display:inline-block;padding:4px 8px;border:1px solid var(--border);border-radius:12px}
 </style></head><body><header class="brand"><img alt="" src="data:image/png;base64,"""+BRAND+""""><div><h1>Shopping Intelligence Companion</h1><p>Development preview</p></div></header>
-<section><strong>Local account management</strong><p>Guided Walmart sign-in is available on its official website. Direct account authorization and automatic collection in this app are not enabled. Your existing importer is unaffected.</p></section>
+"""+onboarding_section(rows)+"""
 <h2>Retailer accounts</h2>"""+("".join(cards) or "<p>No accounts configured for this Home Assistant user.</p>")+f"""
 <section><h2>Add account</h2><form method="post" action="./">
 <input type="hidden" name="csrf" value="{token}"><input type="hidden" name="action" value="add">
