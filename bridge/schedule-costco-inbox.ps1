@@ -21,7 +21,7 @@ if ($Install) {
     $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 25) -StartWhenAvailable
     Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Principal $principal -Settings $settings | Out-Null
-    Write-Output 'Costco inbox task installed. Place authorized exports in the dedicated CostcoInbox folder. Online collection is not automated.'
+    Write-Output 'Costco inbox task installed. Authorized Costco exports in Downloads or CostcoInbox are processed. Online collection is not automated.'
     exit 0
 }
 $code = 1
@@ -33,6 +33,8 @@ if (!$locked) { $mutex.Dispose(); exit 3 }
 try {
     $py = (Get-Command py.exe -ErrorAction Stop).Source
     $arguments = @('-m','connector_lab.costco_inbox',$inbox,'--state',$state)
+    $downloads = Join-Path $HOME 'Downloads'
+    if (Test-Path -LiteralPath $downloads -PathType Container) { $arguments += @('--downloads', $downloads) }
     if ($Apply) {
         $cfg = Import-Clixml -LiteralPath $config
         $env:SHOPPING_HA_URL = $cfg.Url
