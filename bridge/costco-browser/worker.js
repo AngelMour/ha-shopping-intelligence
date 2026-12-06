@@ -33,7 +33,7 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
     const {active}=await chrome.storage.local.get("active");
     if(!active || s.tab?.id!==active.tabId || !s.url?.startsWith("https://www.costco.com/") || Date.now()-active.started>=300000){reply({allowed:false});return;}
     if(m.type==="claim" && !active.clicked){
-      active.clicked=true; await chrome.storage.local.set({active});
+      active.clicked=true; active.clickedAt=Date.now(); await chrome.storage.local.set({active});
       await status("Download requested; awaiting positive receipt count and completed file");
       reply({allowed:true});return;
     }
@@ -44,26 +44,24 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
     reply({allowed:false});
   }).catch(()=>reply({ok:false}));return true;
 });
+function matches(item,active){
+  const origin=[item.url,item.finalUrl,item.referrer].some(u=>typeof u==="string" && (u.startsWith("blob:https://www.costco.com/") || u.startsWith("https://www.costco.com/") || u==="https://www.costco.com"));
+  const timestamp=Date.parse(item.startTime);
+  return origin && FILE.test((item.filename||"").split(/[\\/]/).pop()) && Number.isFinite(timestamp) && timestamp>=active.clickedAt && timestamp<=active.started+300000;
+}
 async function verify(){
   const {active}=await chrome.storage.local.get("active");
-  if(!active?.count || !active.downloadId)return;
-  const [item]=await chrome.downloads.search({id:active.downloadId});
-  if(item?.state==="complete" && item.fileSize>0) await finish("Browser download completed: "+active.count+" receipts; import not yet verified");
+  if(!active?.clicked || !active.count)return;
+  const candidates=(await chrome.downloads.search({startedAfter:new Date(active.clickedAt).toISOString(),limit:100})).filter(item=>matches(item,active));
+  if(candidates.length>1){await finish("Multiple matching downloads; manual review required");return;}
+  const item=candidates[0];
+  if(item?.state==="complete" && item.fileSize>0 && item.exists!==false) await finish("Browser download completed: "+active.count+" receipts; import not yet verified");
   else if(item?.state==="interrupted") await finish("Download interrupted; manual review required");
 }
-chrome.downloads.onCreated.addListener(item=>serial(async()=>{
-  const {active}=await chrome.storage.local.get("active");
-  if(!active?.clicked || active.downloadId || Date.now()-active.started>=300000)return;
-  // The user-installed downloader generates a blob URL from the Costco origin.
-  if(!item.url?.startsWith("blob:https://www.costco.com/") || !FILE.test(item.filename.split(/[\\/]/).pop()))return;
-  active.downloadId=item.id;await chrome.storage.local.set({active});await verify();
-}));
-chrome.downloads.onChanged.addListener(delta=>serial(async()=>{
-  const {active}=await chrome.storage.local.get("active");
-  if(active?.downloadId===delta.id)await verify();
-}));
+chrome.downloads.onCreated.addListener(()=>serial(verify));
+chrome.downloads.onChanged.addListener(()=>serial(verify));
 chrome.alarms.onAlarm.addListener(alarm=>serial(async()=>{
-  if(alarm.name===DEADLINE)await finish("Collection unverified: sign-in, Warehouse tab, downloader or download may need attention");
+  if(alarm.name===DEADLINE){await verify();if((await chrome.storage.local.get("active")).active)await finish("Collection unverified: sign-in, Warehouse tab, downloader or download may need attention");}
   if(alarm.name===ALARM && (await chrome.storage.local.get("enabled")).enabled)await start();
 }));
 chrome.runtime.onStartup.addListener(async()=>{
