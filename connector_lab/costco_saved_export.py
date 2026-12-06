@@ -1,12 +1,12 @@
 """Offline warehouse export normalization; no login or network access.
 
 Schema reference: harrykhh/Costco-Receipt-Downloader at de1c6261.
-Only positive, completed sales are eligible. Financial adjustments need
-separate reconciliation before they can be used for replenishment.
+Only completed sales with fully reconciled totals are eligible.
+Unverified financial adjustments are excluded.
 """
 from collections.abc import Mapping
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from .walmart_saved_export import money
 
@@ -25,6 +25,8 @@ def normalize(record):
         raw_date = record.get("transactionDate")
         purchased = datetime.strptime(raw_date, "%m/%d/%Y").date().isoformat()
         total = money(record.get("total"))
+        subtotal = Decimal(money(record.get("subTotal")))
+        tax = Decimal(money(record.get("taxes")))
         if Decimal(total) <= 0:
             raise ValueError()
     except (TypeError, ValueError, InvalidOperation):
@@ -33,6 +35,7 @@ def normalize(record):
     if not isinstance(lines, list) or not lines:
         return None, "missing_items"
     items = []
+    discounts = []
     for index, line in enumerate(lines, 1):
         try:
             if not isinstance(line, Mapping):
@@ -41,7 +44,11 @@ def normalize(record):
             if not amount.is_finite():
                 raise ValueError()
             if amount < 0:
-                return None, "financial_adjustment"
+                ref = re.fullmatch(r"/\s*([0-9]{1,32})", str(line.get("itemDescription01") or "").strip())
+                if not ref or Decimal(str(line.get("unit"))) != -1:
+                    return None, "financial_adjustment"
+                discounts.append((ref.group(1), Decimal(money(-amount))))
+                continue
             amount = money(line.get("amount"))
             qty = Decimal(str(line.get("unit")))
             pid = line.get("itemNumber")
@@ -51,6 +58,19 @@ def normalize(record):
         except (TypeError, ValueError, InvalidOperation):
             return None, "invalid_line"
         items.append({"line_id":str(index),"product":name.strip(),"quantity":format(qty.normalize(),"f"),"amount":amount,"product_id":pid,"unit_price":None})
+    for pid, discount in discounts:
+        candidates = [item for item in items if item["product_id"] == pid and Decimal(item["amount"]) > 0]
+        if len(candidates) != 1:
+            return None, "unmatched_or_ambiguous_discount"
+        item = candidates[0]
+        net = Decimal(item["amount"]) - discount
+        if net < 0:
+            return None, "financial_adjustment"
+        item["amount"] = format(net, ".2f")
+    if not items or sum(Decimal(i["amount"]) for i in items) != subtotal or subtotal + tax != Decimal(total):
+        return None, "unreconciled_total"
+    for item in items:
+        item["unit_price"] = format((Decimal(item["amount"])/Decimal(item["quantity"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), ".2f")
     return {"retailer":"costco","receipt_id":rid,"purchased":purchased,"total":total,"household":"unknown","items":items}, None
 
 def preview(records):
