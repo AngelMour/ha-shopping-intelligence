@@ -5,7 +5,7 @@ from connector_lab.costco_saved_export import normalize, preview
 class CostcoSavedExportTests(unittest.TestCase):
     def setUp(self):
         self.record = {"transactionBarcode":"0000000012345678","transactionDate":"11/20/2025",
-                       "transactionType":"Sales","total":"21.50",
+                       "transactionType":"Sales","total":"21.50","subTotal":"20.00","taxes":"1.50",
                        "warehouseCity":"Tulsa","warehouseState":"OK",
                        "tenderArray":[{"displayAccountNumber":"SYNTHETIC"}],
                        "itemArray":[{"itemNumber":"00123","itemDescription01":"Fixture item",
@@ -16,7 +16,7 @@ class CostcoSavedExportTests(unittest.TestCase):
         self.assertEqual(result,{"retailer":"costco","receipt_id":"0000000012345678",
             "purchased":"2025-11-20","total":"21.50","household":"unknown",
             "items":[{"line_id":"1","product":"Fixture item","quantity":"2",
-                      "amount":"20.00","product_id":"00123","unit_price":None}]})
+                      "amount":"20.00","product_id":"00123","unit_price":"10.00"}]})
         self.assertNotIn("SYNTHETIC", str(result))
     def test_exclusions(self):
         for change, reason in [
@@ -68,3 +68,25 @@ class CostcoSavedExportTests(unittest.TestCase):
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(json.loads(result.stdout)["exclusions"], {"refund":1})
+
+
+    def test_exact_discounts_and_financial_reconciliation(self):
+        discount={"itemNumber":"98765","itemDescription01":"/ 00123","unit":"-1","amount":"-2.50"}
+        record=dict(self.record,total="16.50",subTotal="15.00",
+                    itemArray=[self.record["itemArray"][0],discount,discount])
+        result, reason=normalize(record)
+        self.assertIsNone(reason)
+        self.assertEqual(len(result["items"]),1)
+        self.assertEqual(result["items"][0]["amount"],"15.00")
+        self.assertEqual(result["items"][0]["unit_price"],"7.50")
+        self.assertEqual(normalize(dict(record,total="16.51")),(None,"unreconciled_total"))
+        self.assertEqual(normalize(dict(record,subTotal="15.01")),(None,"unreconciled_total"))
+        for reference, reason in (("/SNAPS","financial_adjustment"),("/99999","unmatched_or_ambiguous_discount")):
+            self.assertEqual(normalize(dict(record,itemArray=[self.record["itemArray"][0],
+                dict(discount,itemDescription01=reference)])),(None,reason))
+        self.assertEqual(normalize(dict(record,itemArray=[self.record["itemArray"][0],
+            self.record["itemArray"][0],discount])),(None,"unmatched_or_ambiguous_discount"))
+        self.assertEqual(normalize(dict(record,itemArray=[self.record["itemArray"][0],
+            dict(discount,amount="-21.00")])),(None,"financial_adjustment"))
+        self.assertEqual(normalize(dict(record,itemArray=[self.record["itemArray"][0],
+            dict(discount,unit="1")])),(None,"financial_adjustment"))
