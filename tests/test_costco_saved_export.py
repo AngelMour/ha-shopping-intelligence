@@ -118,3 +118,23 @@ class CostcoSavedExportTests(unittest.TestCase):
         for unit in (-3,-1.5,0,1):
             self.assertEqual(normalize(dict(record,itemArray=[item,dict(discount,unit=unit)])),(None,"financial_adjustment"))
         self.assertEqual(normalize(dict(record,itemArray=[item,discount,dict(discount,unit=-1,amount=-1)])),(None,"financial_adjustment"))
+
+
+    def test_observed_text_discount_pairs(self):
+        for code, label, pid, name, gross, discount, net in (
+            ("390189","/POPCORN","1026583","SKINNYPOP 28","13.99","-4.00","9.99"),
+            ("361851","/SNAPS","1241841","ORG SNAPEA","9.99","-3.00","6.99"),
+        ):
+            item = {"itemNumber":pid,"itemDescription01":name,"unit":"1","amount":gross}
+            adj = {"itemNumber":code,"itemDescription01":label,"unit":"-1","amount":discount}
+            record = dict(self.record, subTotal=net, taxes="0", total=net, itemArray=[item,adj])
+            result, reason = normalize(record)
+            self.assertIsNone(reason)
+            self.assertEqual(result["items"][0]["amount"],net)
+            self.assertEqual(result["items"][0]["product_id"],pid)
+            for bad in (dict(adj,itemNumber="999999"),dict(adj,itemDescription01="/UNKNOWN")):
+                self.assertEqual(normalize(dict(record,itemArray=[item,bad])),(None,"financial_adjustment"))
+            self.assertEqual(normalize(dict(record,itemArray=[dict(item,itemDescription01="DIFFERENT"),adj])),(None,"financial_adjustment"))
+            self.assertEqual(normalize(dict(record,itemArray=[dict(item,itemNumber="9999"),adj])),(None,"unmatched_or_ambiguous_discount"))
+            self.assertEqual(normalize(dict(record,itemArray=[item,item,adj])),(None,"unmatched_or_ambiguous_discount"))
+            self.assertEqual(normalize(dict(record,total="99.99")),(None,"unreconciled_total"))
