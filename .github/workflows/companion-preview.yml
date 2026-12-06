@@ -9,6 +9,15 @@ on:
       - 'connector_lab/contracts.py'
       - 'connector_lab/state_store.py'
       - '.github/workflows/companion-preview.yml'
+  pull_request:
+    paths:
+      - 'shopping_intelligence_companion/**'
+      - 'custom_components/shopping_intelligence/**'
+      - 'tests/test_database.py'
+      - 'tests/test_review_api.py'
+      - 'connector_lab/contracts.py'
+      - 'connector_lab/state_store.py'
+      - '.github/workflows/companion-preview.yml'
   workflow_dispatch:
 permissions:
   contents: read
