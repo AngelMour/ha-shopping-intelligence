@@ -55,3 +55,23 @@ class InboxTests(unittest.TestCase):
             self.assertEqual(result["failed"],0)
             self.assertFalse(self.state.exists())
             transfer.assert_not_called()
+
+    def test_multiple_folders_share_checkpoint(self):
+        first = self.export()
+        downloads = self.root / "Downloads"
+        downloads.mkdir()
+        second = downloads / first.name
+        second.write_bytes(first.read_bytes())
+        os.utime(second,(time.time()-120,time.time()-120))
+        (downloads / "unrelated.json").write_text("not a Costco export")
+        with patch("connector_lab.costco_inbox.transfer",return_value={"verified":1,"imported":1}) as transfer:
+            result = process(self.root,self.state,object(),extra_inboxes=(downloads,))
+            self.assertEqual(result["files"],2)
+            self.assertEqual(result["processed"],1)
+            self.assertEqual(result["unchanged"],1)
+            self.assertEqual(result["imported"],1)
+            transfer.assert_called_once()
+            result = process(self.root,self.state,object(),extra_inboxes=(downloads,self.root))
+            self.assertEqual(result["files"],2)
+            self.assertEqual(result["unchanged"],2)
+            self.assertEqual(transfer.call_count,1)
