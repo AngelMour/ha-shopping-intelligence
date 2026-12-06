@@ -29,3 +29,7 @@ jobs:
       - name: Validate scheduled reporting under Windows PowerShell
         shell: powershell
         run: ./bridge/test-signed-sync.ps1
+
+      - name: Validate collector readiness under Windows PowerShell
+        shell: powershell
+        run: ./bridge/test-collector-preflight.ps1
