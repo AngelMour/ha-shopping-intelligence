@@ -25,14 +25,16 @@ def load(path):
         raise ValueError("File oversized or changed during read")
     return hashlib.sha256(raw).hexdigest(), raw
 
-def process(inbox, state, client=None, max_age_hours=48):
+def process(inbox, state, client=None, max_age_hours=48, extra_inboxes=()):
     counts = dict(files=0, stale=0, unchanged=0, processed=0, imported=0, failed=0, deferred=0)
     with closing(sqlite3.connect(state, timeout=1)) as db:
         db.execute("CREATE TABLE IF NOT EXISTS completed (digest TEXT PRIMARY KEY)")
         db.commit()
         # Serialize runs; checkpoint only after verified import.
         db.execute("BEGIN IMMEDIATE")
-        for path in sorted(inbox.iterdir()):
+        roots = {root.resolve() for root in (inbox, *extra_inboxes)}
+        paths = sorted(path for root in roots for path in root.iterdir())
+        for path in paths:
             if not NAME.fullmatch(path.name) or not path.is_file() or path.is_symlink():
                 continue
             counts["files"] += 1
@@ -72,11 +74,13 @@ def main():
     p.add_argument("inbox", type=Path)
     p.add_argument("--state", type=Path, required=True)
     p.add_argument("--apply", action="store_true")
+    p.add_argument("--downloads", type=Path, help="Also scan this folder for matching Costco exports")
     args = p.parse_args()
     try:
         client = HomeAssistant(os.environ.get("SHOPPING_HA_URL",""), os.environ.get("SHOPPING_HA_TOKEN","")) if args.apply else None
         # Preview uses in-memory checkpoints and never modifies the local state file.
-        result = process(args.inbox, args.state if args.apply else ":memory:", client)
+        result = process(args.inbox, args.state if args.apply else ":memory:", client,
+                         extra_inboxes=(args.downloads,) if args.downloads else ())
         print(json.dumps(result), flush=True)
         return 1 if result["failed"] else 0
     except Exception as exc:
