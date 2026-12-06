@@ -90,3 +90,18 @@ class CostcoSavedExportTests(unittest.TestCase):
             dict(discount,amount="-21.00")])),(None,"financial_adjustment"))
         self.assertEqual(normalize(dict(record,itemArray=[self.record["itemArray"][0],
             dict(discount,unit="1")])),(None,"financial_adjustment"))
+
+
+    def test_actual_export_iso_dates_and_numeric_amounts(self):
+        record = dict(self.record, transactionDate="2026-11-21",
+                      transactionDateTime="2026-11-21T14:04:00",
+                      total=21.5, subTotal=20.0, taxes=1.5,
+                      itemArray=[dict(self.record["itemArray"][0], unit=2, amount=20.0)])
+        result, reason = normalize(record)
+        self.assertIsNone(reason)
+        self.assertEqual(result["purchased"], "2026-11-21")
+        self.assertEqual(result["total"], "21.50")
+        self.assertEqual(result["items"][0]["unit_price"], "10.00")
+        for invalid in ("2026-02-30", "2026-11-21T14:04:00", "21/11/2026", None, 20261121):
+            self.assertEqual(normalize(dict(record, transactionDate=invalid)), (None, "invalid_header"))
+        self.assertEqual(normalize(dict(record, total=21.51)), (None, "unreconciled_total"))
