@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Shopping Companion Costco Collector",
+  "version": "0.1.0",
+  "description": "Optional scheduled UI collection using the installed Costco Receipt Downloader.",
+  "permissions": [
+    "alarms",
+    "storage",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://www.costco.com/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.costco.com/*"
+      ],
+      "js": [
+        "collector.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
