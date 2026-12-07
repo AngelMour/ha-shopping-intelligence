@@ -7,6 +7,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from .const import DOMAIN, RETAILERS
 from .coordinator import ShoppingCoordinator
+from .database import search_history
 from .review_api import HouseholdReviewView, ACTIVE, REGISTERED, TOKEN_HASH, new_token
 
 PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
@@ -101,6 +102,23 @@ async def async_setup_entry(hass, entry):
         supports_response=SupportsResponse.OPTIONAL,
     )
 
+    async def search_product_history(call):
+        return await hass.async_add_executor_job(
+            search_history, coordinator.store.path, call.data["household"],
+            call.data["retailer"], call.data["query"], call.data["limit"]
+        )
+
+    async_register_admin_service(
+        hass, DOMAIN, "search_product_history", search_product_history,
+        schema=vol.Schema({
+            vol.Required("household"): vol.In(("tulsa", "rexburg")),
+            vol.Required("retailer"): vol.In(RETAILERS),
+            vol.Required("query"): vol.All(str, vol.Length(min=1, max=120)),
+            vol.Optional("limit", default=5): vol.All(int, vol.Range(min=1, max=10)),
+        }),
+        supports_response=SupportsResponse.ONLY,
+    )
+
     async def get_recommendations(call):
         return await hass.async_add_executor_job(
             coordinator.store.recommendations, call.data["household"],
@@ -190,6 +208,7 @@ async def async_unload_entry(hass, entry):
         hass.services.async_remove(DOMAIN, "lookup_receipt")
         hass.services.async_remove(DOMAIN, "household_review")
         hass.services.async_remove(DOMAIN, "set_receipt_household")
+        hass.services.async_remove(DOMAIN, "search_product_history")
         hass.services.async_remove(DOMAIN, "get_recommendations")
         hass.services.async_remove(DOMAIN, "record_sync")
         hass.services.async_remove(DOMAIN, "dismiss_recommendation")

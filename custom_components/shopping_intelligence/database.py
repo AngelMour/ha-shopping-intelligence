@@ -1,5 +1,6 @@
 """Local receipt store; independent of Home Assistant Recorder."""
 import sqlite3
+import re
 from contextlib import closing
 from datetime import date, timedelta, datetime, timezone
 from statistics import median
@@ -493,3 +494,55 @@ class PurchaseStore:
                 "products_tracked": conn.execute("SELECT COUNT(*) FROM (SELECT DISTINCT retailer, CASE WHEN product_id <> '' THEN 'id:' || product_id ELSE 'name:' || lower(trim(product)) END FROM items)").fetchone()[0],
                 "last_purchase": conn.execute("SELECT MAX(purchased) FROM receipts").fetchone()[0],
             }
+
+
+_HISTORY_STOP = {"a", "an", "and", "the", "of", "for", "with", "in"}
+
+def _history_tokens(value):
+    return set(re.findall(r"[a-z0-9]+", value.casefold())) - _HISTORY_STOP
+
+def search_history(path, household, retailer, query, limit=5):
+    """Return distinct historical names/IDs, never receipts or live prices."""
+    if household not in ('tulsa', 'rexburg') or retailer not in RETAILERS:
+        raise ValueError("Invalid household or retailer")
+    if not isinstance(query, str) or not 1 <= len(query.strip()) <= 120:
+        raise ValueError("Invalid query")
+    if type(limit) is not int or not 1 <= limit <= 10:
+        raise ValueError("Invalid limit")
+    requested = _history_tokens(query)
+    if not requested:
+        return {"matches": [], "source": "purchase_history"}
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro",
+                                 uri=True, timeout=5)) as conn:
+        rows = conn.execute("""
+            SELECT i.product, i.product_id, COUNT(DISTINCT r.receipt_id), MAX(r.purchased)
+            FROM items i JOIN receipts r USING (retailer, receipt_id)
+            LEFT JOIN household_overrides o USING (retailer, receipt_id)
+            WHERE i.retailer=? AND COALESCE(o.household, r.household)=?
+                  AND i.amount_cents >= 0
+            GROUP BY i.product, i.product_id
+        """, (retailer, household)).fetchall()
+    ranked = []
+    for name, pid, count, last in rows:
+        present = _history_tokens(name)
+        overlap = requested & present
+        if not overlap:
+            continue
+        # Require all nontrivial query words to match; no invented fuzzy equivalence.
+        if not requested <= present:
+            continue
+        relevance = len(overlap) / max(len(present), 1)
+        ranked.append((count, relevance, last, name, pid))
+    ranked.sort(key=lambda x: (-x[0], -x[1], -int(x[2].replace("-", "")), x[3].casefold(), x[4]))
+    seen = set()
+    matches = []
+    for count, _, last, name, pid in ranked:
+        key = (pid or "", name.casefold()) if not pid else (pid, "")
+        if key in seen:
+            continue
+        seen.add(key)
+        matches.append({"product": name, "product_id": pid or None, "purchase_receipts": count,
+                        "last_purchase": last, "retailer": retailer})
+        if len(matches) >= limit:
+            break
+    return {"matches": matches, "source": "purchase_history"}
