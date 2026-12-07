@@ -7,6 +7,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from .const import DOMAIN, RETAILERS
 from .coordinator import ShoppingCoordinator
+from .database import search_history
 from .review_api import HouseholdReviewView, ACTIVE, REGISTERED, TOKEN_HASH, new_token
 
 PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
@@ -102,7 +103,6 @@ async def async_setup_entry(hass, entry):
     )
 
     async def search_product_history(call):
-        from .product_history import search_history
         return await hass.async_add_executor_job(
             search_history, coordinator.store.path, call.data["household"],
             call.data["retailer"], call.data["query"], call.data["limit"]
