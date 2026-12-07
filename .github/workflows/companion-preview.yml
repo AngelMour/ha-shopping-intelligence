@@ -6,6 +6,7 @@ on:
       - 'custom_components/shopping_intelligence/**'
       - 'tests/test_database.py'
       - 'tests/test_review_api.py'
+      - 'tests/test_product_history.py'
       - 'connector_lab/contracts.py'
       - 'connector_lab/state_store.py'
       - '.github/workflows/companion-preview.yml'
@@ -15,6 +16,7 @@ on:
       - 'custom_components/shopping_intelligence/**'
       - 'tests/test_database.py'
       - 'tests/test_review_api.py'
+      - 'tests/test_product_history.py'
       - 'connector_lab/contracts.py'
       - 'connector_lab/state_store.py'
       - '.github/workflows/companion-preview.yml'
@@ -36,5 +38,6 @@ jobs:
           python -m compileall -q shopping_intelligence_companion custom_components/shopping_intelligence
           python -m unittest discover -s tests -p 'test_database.py' -v
           python -m unittest discover -s tests -p 'test_review_api.py' -v
+          python -m unittest discover -s tests -p 'test_product_history.py' -v
           python -m unittest discover -s shopping_intelligence_companion -p 'test_*.py' -v
       - run: docker build -t companion-preview:test shopping_intelligence_companion
