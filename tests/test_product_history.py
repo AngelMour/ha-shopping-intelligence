@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
-    "history", ROOT / "custom_components/shopping_intelligence/product_history.py"
+    "history", ROOT / "custom_components/shopping_intelligence/database.py"
 )
 history = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(history)
