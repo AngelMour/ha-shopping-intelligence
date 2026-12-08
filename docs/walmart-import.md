@@ -19,3 +19,30 @@ Import design:
 - Initial implementation must be tested against synthetic fixtures and local export before deployment.
 
 No account credentials or actual customer records are included in this document.
+
+## Set up the collector on Windows
+
+From a signed-in Windows desktop, open PowerShell in a trusted local copy of
+this repository. Keep the files in `bridge/` together. Check dependencies first.
+
+```powershell
+.\bridge\setup-walmart-collector.ps1
+```
+
+To copy the bundled collector into your Windows home folder, explicitly run:
+
+```powershell
+.\bridge\setup-walmart-collector.ps1 -Install
+```
+
+The setup checks for Node.js 22 or newer, Chrome, the separately installed
+Walmart exporter, the collector script and an interactive session. It prints
+the remaining steps and returns exit code 1 when a dependency is still missing.
+The bundled script can be installed even if another dependency is missing.
+Re-running setup with an identical collector is safe. If an existing file
+differs, setup stops and preserves it so you can review and back it up.
+
+Install the reviewed exporter separately. Sign in on Walmart's website
+and complete pairing separately. This setup copies only the first-party
+collector script and does not download software, read credentials, select
+history, enable scheduled collection or import receipts.

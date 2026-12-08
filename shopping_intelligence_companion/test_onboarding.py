@@ -6,7 +6,8 @@ class OnboardingTests(unittest.TestCase):
         page = onboarding_section([])
         self.assertIn("Not started", page)
         self.assertIn("https://www.walmart.com/orders", page)
-        self.assertIn("Guided connection not available yet", page)
+        self.assertIn("docs/walmart-import.md#set-up-the-collector-on-windows", page)
+        self.assertIn("Pairing is a separate step", page)
         self.assertNotIn('type="password"', page)
 
     def test_label_is_not_authorization(self):
