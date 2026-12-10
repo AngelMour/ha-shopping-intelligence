@@ -33,3 +33,6 @@ jobs:
       - name: Validate collector readiness under Windows PowerShell
         shell: powershell
         run: ./bridge/test-collector-preflight.ps1
+      - name: Validate guided collector installation under Windows PowerShell
+        shell: powershell
+        run: ./bridge/test-collector-setup.ps1
