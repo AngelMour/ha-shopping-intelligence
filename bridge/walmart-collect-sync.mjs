@@ -1,5 +1,6 @@
-// Import only with explicit --one or --all; otherwise preview.
-const args=process.argv.slice(2);
+// Import only with an explicit write mode; otherwise preview.
+import { parseHistoryScope, withinHistoryScope } from "./walmart-history-scope.mjs";
+const { args, scope: historyScope } = parseHistoryScope(process.argv.slice(2));
 const collect=args.includes("--collect");
 const auditHouseholds=args.includes("--audit-households");
 const mode=args.filter(x=>x!=="--collect"&&x!=="--audit-households");
@@ -176,6 +177,7 @@ try{
  }
 
 
+ if(historyScope)console.log("Historical receipt scope:",historyScope.from,"through",historyScope.through);
  const stats={records:0,eligible:0,lines:0,linesWithProductId:0,excludedLines:0,skipped:{},duplicateIds:0};
  const seen=new Set(); const receipts=[];
  let inventoryComplete=false;
@@ -183,7 +185,30 @@ try{
  const r=decode(await request("tools/call",{name:"export_orders",arguments:{provider:"WALMART_US",includeInvoices:true,limit:50,offset}}));
  const rows=records(r);
  if(!rows.length){if(offset===0)throw new Error("No recognized invoice records in export.");inventoryComplete=true;break;}
- for(const o of rows){stats.records++;const n=normalize(o);if(n.skip){stats.skipped[n.skip]=(stats.skipped[n.skip]??0)+1;continue;}if(seen.has(n.receipt.receipt_id)){stats.duplicateIds++;continue;}seen.add(n.receipt.receipt_id);if(auditHouseholds)countAudit(o,n.receipt);receipts.push(n.receipt);stats.eligible++;stats.lines+=n.receipt.items.length;stats.linesWithProductId+=n.receipt.items.filter(p=>p.product_id).length;stats.excludedLines+=n.excluded;}
+ for(const order of rows){
+   stats.records++;
+   const result=normalize(order);
+   if(result.skip){
+     stats.skipped[result.skip]=(stats.skipped[result.skip]??0)+1;
+     continue;
+   }
+   const {receipt,excluded}=result;
+   if(!withinHistoryScope(receipt.purchased,historyScope)){
+     stats.skipped.outside_history_scope=(stats.skipped.outside_history_scope??0)+1;
+     continue;
+   }
+   if(seen.has(receipt.receipt_id)){
+     stats.duplicateIds++;
+     continue;
+   }
+   seen.add(receipt.receipt_id);
+   if(auditHouseholds)countAudit(order,receipt);
+   receipts.push(receipt);
+   stats.eligible++;
+   stats.lines+=receipt.items.length;
+   stats.linesWithProductId+=receipt.items.filter(item=>item.product_id).length;
+   stats.excludedLines+=excluded;
+ }
  console.log("Audited records:",stats.records);
  if(rows.length<50){inventoryComplete=true;break;}
  }
