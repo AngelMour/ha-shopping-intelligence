@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from connector_lab.state_store import StateStore
-from pairing import Pairing, proof
+from pairing import ENROLLMENT_TTL, Pairing, proof
 
 class PairingTests(unittest.TestCase):
     def setUp(self):
@@ -27,6 +27,41 @@ class PairingTests(unittest.TestCase):
             nonce=self.p.challenge(self.account)
         with patch("pairing.time.time",return_value=1301):
             self.assertFalse(self.p.verify(self.account,proof(secret,self.account.account_key,nonce)))
+
+    def test_pending_enrollment_expires_even_with_fresh_challenge(self):
+        start = 1000
+        deadline = start + ENROLLMENT_TTL
+        with patch("pairing.time.time", return_value=start):
+            secret = self.p.enroll(self.account)
+        with patch("pairing.time.time", return_value=deadline - 1):
+            nonce = self.p.challenge(self.account)
+        with patch("pairing.time.time", return_value=deadline):
+            self.assertTrue(self.p.status(self.account)["expired"])
+            self.assertFalse(self.p.verify(self.account, proof(secret, self.account.account_key, nonce)))
+            with self.assertRaisesRegex(ValueError, "expired"):
+                self.p.challenge(self.account)
+            replacement = self.p.enroll(self.account)
+            nonce = self.p.challenge(self.account)
+            self.assertTrue(self.p.verify(self.account, proof(replacement, self.account.account_key, nonce)))
+        with patch("pairing.time.time", return_value=deadline + ENROLLMENT_TTL):
+            self.assertFalse(self.p.status(self.account)["expired"])
+            nonce = self.p.challenge(self.account)
+            self.assertTrue(self.p.verify(self.account, proof(replacement, self.account.account_key, nonce)))
+
+    def test_legacy_migration_preserves_verified_pairing_only(self):
+        verified_secret = self.verified_secret()
+        pending = self.store.add_account("walmart", "rexburg", "Legacy pending")
+        pending_secret = self.p.enroll(pending)
+        nonce = self.p.challenge(pending)
+        with self.p.db() as db:
+            db.execute("ALTER TABLE exporter_pairing DROP COLUMN enrollment_expires")
+        migrated = Pairing(self.store)
+        self.assertTrue(migrated.status(self.account)["enrolled"])
+        self.assertTrue(migrated.accept_report(self.account, *self.report(verified_secret)))
+        self.assertTrue(migrated.status(pending)["expired"])
+        self.assertFalse(migrated.verify(pending, proof(pending_secret, pending.account_key, nonce)))
+        with self.assertRaisesRegex(ValueError, "expired"):
+            migrated.challenge(pending)
 
     def test_wrong_proof_consumes_challenge(self):
         secret=self.p.enroll(self.account)

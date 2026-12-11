@@ -13,6 +13,9 @@ import re
 from pathlib import Path
 from contextlib import closing, contextmanager
 
+ENROLLMENT_TTL = 900
+CHALLENGE_TTL = 300
+
 def proof(secret, account_key, challenge):
     return hmac.new(bytes.fromhex(secret),
                     ("shopping-intelligence:v1:"+account_key+":"+challenge).encode(),
@@ -25,10 +28,14 @@ class Pairing:
             db.execute("""CREATE TABLE IF NOT EXISTS exporter_pairing (
                 retailer TEXT NOT NULL, account_key TEXT NOT NULL,
                 secret TEXT NOT NULL, challenge TEXT, expires REAL,
-                verified REAL,
+                verified REAL, enrollment_expires REAL,
                 PRIMARY KEY(retailer, account_key),
                 FOREIGN KEY(retailer, account_key) REFERENCES accounts ON DELETE CASCADE
             )""")
+
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(exporter_pairing)")}
+            if "enrollment_expires" not in columns:
+                db.execute("ALTER TABLE exporter_pairing ADD COLUMN enrollment_expires REAL")
 
         with self.db() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS exporter_reports (
@@ -58,18 +65,23 @@ class Pairing:
         secret=secrets.token_hex(32)
         with self.db() as db:
             self.require(db,account)
-            db.execute("INSERT OR REPLACE INTO exporter_pairing(retailer,account_key,secret) VALUES(?,?,?)",
-                       (account.retailer,account.account_key,secret))
+            db.execute("INSERT OR REPLACE INTO exporter_pairing(retailer,account_key,secret,enrollment_expires) VALUES(?,?,?,?)",
+                       (account.retailer,account.account_key,secret,time.time()+ENROLLMENT_TTL))
         return secret
 
     def challenge(self, account):
         nonce=secrets.token_hex(32)
         with self.db() as db:
             self.require(db,account)
-            cursor=db.execute("UPDATE exporter_pairing SET challenge=?,expires=? WHERE retailer=? AND account_key=?",
-                              (nonce,time.time()+300,account.retailer,account.account_key))
-            if cursor.rowcount!=1:
-                raise ValueError("Not enrolled")
+            now = time.time()
+            cursor = db.execute(
+                """UPDATE exporter_pairing SET challenge=?, expires=?
+                   WHERE retailer=? AND account_key=?
+                   AND (verified IS NOT NULL OR enrollment_expires>?)""",
+                (nonce, now+CHALLENGE_TTL, account.retailer, account.account_key, now),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("Enrollment missing or expired")
         return nonce
 
     def verify(self, account, response):
@@ -79,22 +91,28 @@ class Pairing:
             self.require(db,account)
             row=db.execute("SELECT * FROM exporter_pairing WHERE retailer=? AND account_key=?",
                            (account.retailer,account.account_key)).fetchone()
-            if not row or not row["challenge"] or row["expires"]<time.time():
+            now = time.time()
+            if not row or not row["challenge"] or row["expires"] <= now:
+                return False
+            if row["verified"] is None and (row["enrollment_expires"] is None or row["enrollment_expires"] <= now):
                 return False
             valid=hmac.compare_digest(proof(row["secret"],account.account_key,row["challenge"]),response)
             db.execute("UPDATE exporter_pairing SET challenge=NULL,expires=NULL WHERE retailer=? AND account_key=?",
                        (account.retailer,account.account_key))
             if valid:
-                db.execute("UPDATE exporter_pairing SET verified=? WHERE retailer=? AND account_key=?",
-                           (time.time(),account.retailer,account.account_key))
+                db.execute("UPDATE exporter_pairing SET verified=?,enrollment_expires=NULL WHERE retailer=? AND account_key=?",
+                           (now,account.retailer,account.account_key))
             return valid
 
     def status(self, account):
         with self.db() as db:
             self.require(db,account)
-            row=db.execute("SELECT verified FROM exporter_pairing WHERE retailer=? AND account_key=?",
+            row=db.execute("SELECT verified,enrollment_expires FROM exporter_pairing WHERE retailer=? AND account_key=?",
                            (account.retailer,account.account_key)).fetchone()
-            return {"enrolled":row is not None,"last_verified":row["verified"] if row else None}
+            verified = row["verified"] if row else None
+            expires = row["enrollment_expires"] if row else None
+            expired = row is not None and verified is None and (expires is None or expires <= time.time())
+            return {"enrolled": row is not None and not expired, "expired": expired, "last_verified": verified}
 
     def revoke(self, account):
         with self.db() as db:
