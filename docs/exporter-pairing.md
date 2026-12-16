@@ -8,6 +8,13 @@ First verify a local exporter through an authenticated, account-scoped challenge
 
 For unattended operation, a separate least-privilege transport must be designed and verified. Prefer a companion-owned outbound request to an explicitly configured local endpoint with authenticated encryption, or a narrowly scoped HA integration channel. Do not reuse administrator credentials, browser session cookies, or ingress headers. Preserve the existing scheduled Windows task unchanged until parallel validation succeeds.
 
+## Pair a Windows collector
+
+1. In Home Assistant, open the Companion app and select **Enroll exporter** on the intended Walmart profile. Keep the secret private and complete the first proof within 15 minutes.
+2. From the trusted local repository copy, run `./tools/exporter-pairing.ps1 -Action Enroll -AccountKey <account-key>` and paste the secret into the hidden prompt. Windows protects the local secret for the current user.
+3. Select **Generate challenge** on the same profile. Run `./tools/exporter-pairing.ps1 -Action Prove -AccountKey <account-key> -Challenge <challenge>` and submit the output as the exporter proof within five minutes and before enrollment expires.
+4. If the enrollment expires, start again and replace the local secret through the hidden prompt. Previously verified enrollments continue to work until revoked or rotated. To disconnect pairing, revoke it in Companion and use the utility's `Forget` action on Windows.
+
 ## Protocol requirements
 
 - Each enrollment belongs to one HA user, retailer and account key; household is read from the existing profile, never assigned by an untrusted report.
