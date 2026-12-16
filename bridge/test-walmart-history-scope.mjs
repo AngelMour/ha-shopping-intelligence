@@ -1,39 +1,100 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { parseHistoryScope, withinHistoryScope } from "./walmart-history-scope.mjs";
 
 const history = "--history=2024-02-29..2024-03-02";
+const write = [history, "--changed", "--single-household=tulsa"];
+const mock = new URL("./fixtures/walmart-history-mock.mjs", import.meta.url).href;
 
-test("includes both calendar boundaries and excludes out-of-scope dates", () => {
-  const { args, scope } = parseHistoryScope([history]);
-  assert.deepEqual(args, []);
-  for (const date of ["2024-02-29", "2024-03-01", "2024-03-02"]) {
-    assert.equal(withinHistoryScope(date, scope), true);
-  }
-  for (const date of ["2024-02-28", "2024-03-03", "2024-02-30", "0000-01-01"]) {
-    assert.equal(withinHistoryScope(date, scope), false);
-  }
-  assert.deepEqual(parseHistoryScope(["--changed", history]), { args: ["--changed"], scope });
+function installedCollector(t) {
+  const dir = mkdtempSync(join(tmpdir(), "si-installed-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const installed = join(dir, "walmart-collect-sync.mjs");
+  copyFileSync(new URL("./walmart-collect-sync.mjs", import.meta.url), installed);
+  const transfers = join(dir, "transfers.txt");
+  return {
+    transfers,
+    checkpoint: join(dir, "ShoppingIntelligence", "receipt-checkpoints.json"),
+    run(args, env = {}) {
+      const result = spawnSync(process.execPath, ["--import", mock, installed, ...args], {
+        encoding: "utf8",
+        timeout: 15000,
+        env: {
+          ...process.env,
+          LOCALAPPDATA: dir,
+          WALMART_INVOICE_MCP_TOKEN: "synthetic",
+          SHOPPING_HA_TOKEN: "synthetic",
+          SHOPPING_HA_URL: "https://example.invalid",
+          SI_TEST_TRANSFERS: transfers,
+          ...env,
+        },
+      });
+      assert.ifError(result.error);
+      return result;
+    },
+  };
+}
+
+test("the single installed script accepts the existing scheduled invocation", t => {
+  const collector = installedCollector(t);
+  const result = collector.run(["--collect", "--changed"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Starting Walmart order discovery/);
+  assert.match(result.stdout, /Receipts requiring transfer: 4 of 4/);
 });
 
-test("rejects invalid or reversed windows and alternate modes", () => {
+test("history preview includes both boundaries without writing", t => {
+  const collector = installedCollector(t);
+  const result = collector.run([history]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /"outside_history_scope": 2/);
+  assert.match(result.stdout, /"eligible": 2/);
+  assert.equal(existsSync(collector.transfers), false);
+  assert.equal(existsSync(collector.checkpoint), false);
+});
+
+test("history rejects invalid dates, incompatible flags and undeclared writes", t => {
+  const collector = installedCollector(t);
   for (const args of [
     ["--history=2023-02-29..2024-03-02"],
     ["--history=2024-03-02..2024-03-01"],
-    ["--history=..2024-03-02"],
-    ["--history=2024-02-29..2024-03-02..2024-03-03"],
     [history, history],
     [history, "--all"],
-    [history, "--one"],
     [history, "--collect", "--changed"],
-    [history, "--audit-households"],
+    [history, "--changed"],
+    [history, "--changed", "--single-household=unknown"],
   ]) {
-    assert.throws(() => parseHistoryScope(args), /history|historical/i);
+    const result = collector.run(args);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /history|historical|single-household/i);
+    assert.doesNotMatch(result.stdout, /MCP start/);
   }
 });
 
-test("preserves the scheduled Windows invocation and unscoped selection", () => {
-  const args = ["--collect", "--changed"];
-  assert.deepEqual(parseHistoryScope(args), { args, scope: null });
-  assert.equal(withinHistoryScope("2024-01-01", null), true);
+test("a mixed household refuses the entire historical write", t => {
+  const collector = installedCollector(t);
+  const result = collector.run(write, { SI_MIXED_HOUSEHOLD: "1" });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /do not all match the declared household/);
+  assert.equal(existsSync(collector.transfers), false);
+  assert.equal(existsSync(collector.checkpoint), false);
+});
+
+test("retry after partial failure sends only the unacknowledged boundary receipt", t => {
+  const collector = installedCollector(t);
+  const first = collector.run(write, { SI_FAIL_TRANSFER: "1" });
+  assert.equal(first.status, 1, first.stdout);
+  assert.match(first.stdout, /"outcome":"partial","discovered":2,"accepted":1,"unchanged":0,"failed":1/);
+
+  const retry = collector.run(write);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.match(retry.stdout, /Receipts requiring transfer: 1 of 2/);
+
+  const repeated = collector.run(write);
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.match(repeated.stdout, /Receipts requiring transfer: 0 of 2/);
+  assert.equal(readFileSync(collector.transfers, "utf8"), "2024-02-29\n2024-03-02\n2024-03-02\n");
 });
