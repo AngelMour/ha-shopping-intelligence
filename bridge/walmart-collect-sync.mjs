@@ -1,5 +1,43 @@
-// Import only with explicit --one or --all; otherwise preview.
-const args=process.argv.slice(2);
+// Import only with an explicit write mode; otherwise preview.
+function isCalendarDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000-")) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value;
+}
+
+function parseHistoryScope(args) {
+  const flags = args.filter(arg => arg.startsWith("--history="));
+  if (!flags.length) return { args, scope: null };
+  const dates = flags[0].slice("--history=".length).split("..");
+  const [from, through] = dates;
+  if (flags.length !== 1 || dates.length !== 2 || !dates.every(isCalendarDate) || from > through) {
+    throw new Error("Use one --history=YYYY-MM-DD..YYYY-MM-DD with a valid, inclusive date range.");
+  }
+
+  const remaining = args.filter(arg => arg !== flags[0]);
+  const householdFlags = remaining.filter(arg => arg.startsWith("--single-household="));
+  if (householdFlags.length) {
+    const household = householdFlags[0].slice("--single-household=".length);
+    if (householdFlags.length === 1 && remaining.length === 2 && remaining.includes("--changed")
+        && ["tulsa", "rexburg"].includes(household)) {
+      return { args: ["--changed"], scope: { from, through, household } };
+    }
+    throw new Error("Use --changed and one --single-household=tulsa or --single-household=rexburg.");
+  }
+  if (remaining.length === 1 && remaining[0] === "--changed") {
+    throw new Error("Historical writes require a reviewed single-household export and --single-household.");
+  }
+  if (remaining.length) {
+    throw new Error("Historical scope supports preview or --changed; it cannot start collection.");
+  }
+  return { args: remaining, scope: { from, through } };
+}
+
+function withinHistoryScope(purchased, scope) {
+  return !scope || (isCalendarDate(purchased) && purchased >= scope.from && purchased <= scope.through);
+}
+
+const { args, scope: historyScope } = parseHistoryScope(process.argv.slice(2));
 const collect=args.includes("--collect");
 const auditHouseholds=args.includes("--audit-households");
 const mode=args.filter(x=>x!=="--collect"&&x!=="--audit-households");
@@ -176,6 +214,7 @@ try{
  }
 
 
+ if(historyScope)console.log("Historical receipt scope:",historyScope.from,"through",historyScope.through);
  const stats={records:0,eligible:0,lines:0,linesWithProductId:0,excludedLines:0,skipped:{},duplicateIds:0};
  const seen=new Set(); const receipts=[];
  let inventoryComplete=false;
@@ -183,7 +222,30 @@ try{
  const r=decode(await request("tools/call",{name:"export_orders",arguments:{provider:"WALMART_US",includeInvoices:true,limit:50,offset}}));
  const rows=records(r);
  if(!rows.length){if(offset===0)throw new Error("No recognized invoice records in export.");inventoryComplete=true;break;}
- for(const o of rows){stats.records++;const n=normalize(o);if(n.skip){stats.skipped[n.skip]=(stats.skipped[n.skip]??0)+1;continue;}if(seen.has(n.receipt.receipt_id)){stats.duplicateIds++;continue;}seen.add(n.receipt.receipt_id);if(auditHouseholds)countAudit(o,n.receipt);receipts.push(n.receipt);stats.eligible++;stats.lines+=n.receipt.items.length;stats.linesWithProductId+=n.receipt.items.filter(p=>p.product_id).length;stats.excludedLines+=n.excluded;}
+ for(const order of rows){
+   stats.records++;
+   const result=normalize(order);
+   if(result.skip){
+     stats.skipped[result.skip]=(stats.skipped[result.skip]??0)+1;
+     continue;
+   }
+   const {receipt,excluded}=result;
+   if(!withinHistoryScope(receipt.purchased,historyScope)){
+     stats.skipped.outside_history_scope=(stats.skipped.outside_history_scope??0)+1;
+     continue;
+   }
+   if(seen.has(receipt.receipt_id)){
+     stats.duplicateIds++;
+     continue;
+   }
+   seen.add(receipt.receipt_id);
+   if(auditHouseholds)countAudit(order,receipt);
+   receipts.push(receipt);
+   stats.eligible++;
+   stats.lines+=receipt.items.length;
+   stats.linesWithProductId+=receipt.items.filter(item=>item.product_id).length;
+   stats.excludedLines+=excluded;
+ }
  console.log("Audited records:",stats.records);
  if(rows.length<50){inventoryComplete=true;break;}
  }
@@ -197,6 +259,9 @@ try{
  else {
  if(!receipts.length)throw new Error("No eligible receipts");
  if(stats.duplicateIds)throw new Error("Unexpected duplicate IDs; refusing import");
+ if(historyScope && receipts.some(receipt => receipt.household !== historyScope.household)){
+   throw new Error("Historical transfer refused: receipts in the selected window do not all match the declared household.");
+ }
  const checkpoint=cache();
  const selected=mode[0]==="--one"?receipts.slice(0,1):mode[0]==="--changed"?receipts.filter(r=>checkpoint.entries[digest(r.receipt_id)]!==digest(r)):receipts;
  console.log("Receipts requiring transfer:",selected.length,"of",receipts.length);

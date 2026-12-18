@@ -26,6 +26,7 @@ jobs:
         with:
           node-version: '22'
       - run: node --check bridge/walmart-collect-sync.mjs
+      - run: node --test bridge/test-walmart-history-scope.mjs
       - name: Validate scheduled reporting under Windows PowerShell
         shell: powershell
         run: ./bridge/test-signed-sync.ps1

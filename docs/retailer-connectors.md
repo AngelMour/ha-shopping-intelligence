@@ -28,3 +28,32 @@ Store sessions locally with restrictive permissions, never in source control, lo
 
 ## Acceptance gates
 No production switch until a preview/test installation demonstrates equivalent or better receipt accuracy and repeated successful scheduled runs. No mandatory commercial service. Existing purchase data, dismissals and dashboard behavior must remain intact. Authentication capability is retailer-dependent and not promised. Public release requires explicit review of retailer terms, dependencies and licensing.
+
+## Windows historical import from existing exporter data
+
+After signing in through the retailer and authorizing the existing Windows exporter,
+preview an inclusive purchase-date window using the local bridge:
+
+```powershell
+node bridge/walmart-collect-sync.mjs --history=2025-01-01..2025-03-31
+```
+
+The preview reports aggregate counts only. The date window is not household or
+account scope. Keep shared exports in preview. For a verified single-account,
+single-household export, review the preview and explicitly name the household:
+
+```powershell
+node bridge/walmart-collect-sync.mjs --history=2025-01-01..2025-03-31 --changed --single-household=tulsa
+```
+
+A historical write requires a household declaration and refuses the entire
+transfer before any checkpoint or receipt write if an eligible receipt in the
+window has a different or unknown household. Address labels cannot establish
+account ownership. The bridge skips unchanged receipts and records a checkpoint
+after each successful transfer. Use the same window and household to retry after
+correcting an interruption.
+
+The command reads existing exporter records using the existing bounded scan.
+Only eligible receipts with valid purchase dates inside the window can be
+transferred. Historical scope cannot be combined with collection. The installed
+script is self-contained and the existing scheduled invocation is unchanged.
