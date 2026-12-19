@@ -25,7 +25,20 @@ childProcess.spawn = () => {
       if (!id) return done();
       let result = {};
       if (method === "tools/call") {
-        if (params.name === "get_status") result = { connected: true };
+        if (params.name === "get_status") {
+          const failures = {
+            expired: { code: -32000, message: "Session expired: synthetic private detail" },
+            consent: { code: -32000, message: "Consent required: synthetic private detail" },
+            unsupported: { code: -32601, message: "Method not found" },
+            transient: { code: -32000, message: "Synthetic transport failure" },
+          };
+          const error = failures[process.env.SI_STATUS_FAILURE];
+          if (error) {
+            child.stdout.write(JSON.stringify({ id, error }) + "\n");
+            return done();
+          }
+          result = { connected: !process.env.SI_DISCONNECTED };
+        }
         else if (params.name === "export_orders") result = rows;
         else if (params.name === "get_collection_progress") result = { isCollecting: ++progress === 2 };
         else if (params.name === "get_invoice_job") result = { running: false };
