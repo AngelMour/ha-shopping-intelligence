@@ -98,3 +98,41 @@ test("retry after partial failure sends only the unacknowledged boundary receipt
   assert.match(repeated.stdout, /Receipts requiring transfer: 0 of 2/);
   assert.equal(readFileSync(collector.transfers, "utf8"), "2024-02-29\n2024-03-02\n2024-03-02\n");
 });
+
+test("readiness verifies only local export access and never writes", t => {
+  const collector = installedCollector(t);
+  const result = collector.run(["--check-receipt-access"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /"retailer_authorization":"unknown","receipt_access":"verified_local_export"/);
+  assert.doesNotMatch(result.stdout, /start_collection|collect_invoices/);
+  assert.equal(existsSync(collector.transfers), false);
+  assert.equal(existsSync(collector.checkpoint), false);
+});
+
+test("missing connection and exporter errors stop readiness before receipt access", t => {
+  const collector = installedCollector(t);
+  for (const [env, authorization, access] of [
+    [{ SI_DISCONNECTED: "1" }, "unknown", "reconnect_required"],
+    [{ SI_STATUS_FAILURE: "expired" }, "reconnect_required", "reconnect_required"],
+    [{ SI_STATUS_FAILURE: "consent" }, "reconnect_required", "reconnect_required"],
+    [{ SI_STATUS_FAILURE: "unsupported" }, "unknown", "unsupported"],
+    [{ SI_STATUS_FAILURE: "transient" }, "unknown", "transient_error"],
+  ]) {
+    const result = collector.run(["--check-receipt-access"], env);
+    assert.equal(result.status, 1, result.stdout);
+    assert.ok(result.stdout.includes(JSON.stringify({ retailer_authorization: authorization, receipt_access: access })));
+    assert.doesNotMatch(result.stdout, /export_orders|start_collection/);
+    assert.doesNotMatch(result.stderr, /synthetic private detail/);
+  }
+});
+
+test("the existing scheduled invocation stops immediately on an explicit consent prompt", t => {
+  const collector = installedCollector(t);
+  const result = collector.run(["--collect", "--changed"], { SI_STATUS_FAILURE: "consent" });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /"outcome":"reconnect_required"/);
+  assert.equal(result.stdout.match(/MCP start: get_status/g)?.length, 1);
+  assert.doesNotMatch(result.stdout, /start_collection/);
+  assert.equal(existsSync(collector.transfers), false);
+  assert.equal(existsSync(collector.checkpoint), false);
+});

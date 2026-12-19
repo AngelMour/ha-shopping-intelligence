@@ -57,3 +57,31 @@ The command reads existing exporter records using the existing bounded scan.
 Only eligible receipts with valid purchase dates inside the window can be
 transferred. Historical scope cannot be combined with collection. The installed
 script is self-contained and the existing scheduled invocation is unchanged.
+
+## Windows exporter reconnect readiness
+
+Walmart documents consumer purchase history through the customer's signed-in
+account. Marketplace order APIs serve sellers and do not establish a consumer
+receipt API or OAuth flow. The existing Windows path uses the separately
+installed third-party exporter, its Chrome extension, and its local helper.
+Its installation and use are subject to the upstream terms and license.
+This project does not distribute the exporter or handle Walmart credentials.
+
+- [Walmart consumer purchase-history help](https://www.walmart.com/help/article/view-purchase-history/f56a1afbf3b5428bb69f0124daa49108)
+- [Walmart Marketplace seller orders API](https://developer.walmart.com/us-marketplace/docs/get-all-orders)
+
+Run `node bridge/walmart-collect-sync.mjs --check-receipt-access` on the existing
+Windows setup. The check requests extension status once, followed by at most
+one already-exported order. It starts no collection and writes no receipts or
+checkpoints. A successful result confirms only that a local invoice with line
+items is readable. Companion pairing verifies the collector separately.
+Neither check can establish a current Walmart sign-in from cached data.
+
+If the local helper is disconnected, check the Chrome extension first. If the
+exporter explicitly reports expired sign-in or a challenge, open Walmart
+directly and handle retailer sign-in, MFA or consent yourself. Retry explicitly
+after resolving the prompt. An unsupported response or transient failure does
+not establish retailer authorization. The existing Windows scheduled command
+is preserved and stops when the exporter explicitly reports an authorization
+or consent refusal. Exporter versions that expose only extension connectivity
+leave the live retailer authorization state unknown.

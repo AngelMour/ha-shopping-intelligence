@@ -38,9 +38,13 @@ function withinHistoryScope(purchased, scope) {
 }
 
 const { args, scope: historyScope } = parseHistoryScope(process.argv.slice(2));
+const readiness = args.includes("--check-receipt-access");
+if (readiness && (args.length !== 1 || historyScope)) {
+  throw new Error("--check-receipt-access must be used alone.");
+}
 const collect=args.includes("--collect");
 const auditHouseholds=args.includes("--audit-households");
-const mode=args.filter(x=>x!=="--collect"&&x!=="--audit-households");
+const mode=args.filter(x=>x!=="--collect"&&x!=="--audit-households"&&x!=="--check-receipt-access");
 if(auditHouseholds&&(collect||mode.length))throw new Error("Household audit must run read-only.");
 if(collect && (mode.length!==1||mode[0]!=="--changed"))throw new Error("Collection requires --changed");
 if(mode.some(x=>!["--one","--all","--changed"].includes(x))||mode.length>1)throw new Error("Use no flag, --one, --all, or --changed");
@@ -77,7 +81,7 @@ if(!token) throw new Error("Set WALMART_INVOICE_MCP_TOKEN first.");
 const child=spawn("cmd.exe",["/d","/c","walmart-invoice-mcp.cmd --port 8924"],{env:Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^SHOPPING_HA_/i.test(k))),stdio:["pipe","pipe","inherit"],windowsHide:true});
 const pending=new Map();let seq=0;
 const rl=readline.createInterface({input:child.stdout});
-rl.on("line",line=>{try{const m=JSON.parse(line);const p=pending.get(m.id);if(p){pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(new Error("MCP request rejected")):p.resolve(m.result);}}catch{}});
+rl.on("line",line=>{try{const m=JSON.parse(line);const p=pending.get(m.id);if(p){pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(exporterError(m.error.message, m.error.code)):p.resolve(m.result);}}catch{}});
 child.on("error",()=>{for(const p of pending.values()){clearTimeout(p.timer);p.reject(new Error("Helper startup failed"));}pending.clear();});
 function request(method,params){
  const label=method==="tools/call"?params.name:method;
@@ -86,11 +90,21 @@ function request(method,params){
  console.log(new Date().toISOString(),"MCP start:",label,"request",id);
  return new Promise((resolve,reject)=>{
    const timer=setTimeout(()=>{pending.delete(id);reject(new Error("MCP timeout: "+label+" request "+id));},timeout);
-   pending.set(id,{resolve:r=>{console.log(new Date().toISOString(),"MCP complete:",label,"request",id);resolve(r);},reject:e=>reject(new Error(label+": "+e.message)),timer});
+   pending.set(id,{resolve:r=>{console.log(new Date().toISOString(),"MCP complete:",label,"request",id);resolve(r);},reject,timer});
    child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");
  });
 }
-function decode(r){if(r.isError)throw new Error("Tool reported error; check extension connection.");if(r.structuredContent)return r.structuredContent;for(const x of r.content??[]){if(x.type==="text"){try{return JSON.parse(x.text);}catch{}}}throw new Error("No structured JSON result.");}
+function exporterError(message, code) {
+  const error = new Error("Exporter request failed.");
+  if (code === -32601) {
+    error.outcome = "unsupported";
+  } else if (typeof message === "string" && /\b(?:not (?:signed|logged) in|(?:sign|log)[ -]?in required|authentication required|authorization (?:required|expired|missing)|session expired|consent required|captcha|mfa required)\b/i.test(message)) {
+    error.outcome = "reconnect_required";
+  }
+  return error;
+}
+
+function decode(r){if(r.isError)throw exporterError((r.content??[]).find(item=>item.type==="text")?.text);if(r.structuredContent)return r.structuredContent;for(const x of r.content??[]){if(x.type==="text"){try{return JSON.parse(x.text);}catch{}}}throw new Error("No structured JSON result.");}
 
 // Audit only: no receipt values printed, no writes.
 function records(x){if(Array.isArray(x))return x.filter(v=>v&&typeof v==="object"&&("invoice" in v||"summary" in v));if(x&&typeof x==="object"){for(const v of Object.values(x)){const a=records(v);if(a.length)return a;}}return [];}
@@ -142,9 +156,35 @@ function normalize(o){
  return {receipt:{retailer:"walmart",receipt_id:id,purchased:date,total:(total/100).toFixed(2),household:household(i),items},excluded};
 }
 const telemetry={outcome:"transient_error",discovered:0,accepted:0,unchanged:0,failed:0};
+function signalReconnect() {
+  return "Open Walmart directly in Chrome, complete any retailer sign-in or consent yourself, then retry explicitly.";
+}
+
+async function checkReceiptAccess() {
+  const status = decode(await request("tools/call", { name: "get_status", arguments: {} }));
+  if (status.connected !== true) {
+    console.log("Exporter connection requires attention. Check the local helper and Chrome extension.");
+    return { retailer_authorization: "unknown", receipt_access: "reconnect_required" };
+  }
+  const result = decode(await request("tools/call", {
+    name: "export_orders",
+    arguments: { provider: "WALMART_US", includeInvoices: true, limit: 1, offset: 0 },
+  }));
+  const hasInvoice = records(result).some(row => Array.isArray(row.invoice?.items) && row.invoice.items.length);
+  return { retailer_authorization: "unknown", receipt_access: hasInvoice ? "verified_local_export" : "unknown" };
+}
+
+async function run() {
+
 try{
  await request("initialize",{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"shopping-intelligence-preview",version:"0.1.0"}});
  child.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
+ if (readiness) {
+   const result = await checkReceiptAccess();
+   console.log("SI_RECEIPT_ACCESS " + JSON.stringify(result));
+   if (result.receipt_access !== "verified_local_export") process.exitCode = 1;
+   return;
+ }
  console.log("Waiting for Chrome extension (up to 90 seconds). Keep Chrome open.");
  let connected=false;
  const connectDeadline=Date.now()+90000;
@@ -152,7 +192,7 @@ try{
    try{
      const status=decode(await request("tools/call",{name:"get_status",arguments:{}}));
      if(status.connected===true){connected=true;break;}
-   }catch{}
+   }catch(error){if(error.outcome)throw error;}
    await new Promise(resolve=>setTimeout(resolve,2000));
  }
  if(!connected){telemetry.outcome="reconnect_required";throw new Error("Extension did not connect. Open its settings and verify AI access, port 8924 and pairing token.");}
@@ -274,5 +314,20 @@ try{
  console.log("Import complete:",count,"receipts. Household labels applied from explicit address evidence.");
  console.log(new Date().toISOString(),"Workflow completed successfully.");
  }
-}catch(e){if(telemetry.discovered>0)telemetry.outcome="partial";console.error("Import stopped:",e.message);process.exitCode=1;}
+}catch(e){
+  if (e.outcome) telemetry.outcome = e.outcome;
+  if (telemetry.discovered > 0) telemetry.outcome = "partial";
+  if (e.outcome === "reconnect_required") console.error(signalReconnect());
+  if (readiness) {
+    const outcome = e.outcome ?? "transient_error";
+    const authorization = outcome === "reconnect_required" ? outcome : "unknown";
+    console.log("SI_RECEIPT_ACCESS " + JSON.stringify({ retailer_authorization: authorization, receipt_access: outcome }));
+  } else {
+    console.error("Import stopped:", e.message);
+  }
+  process.exitCode = 1;
+}
 finally{if(write)console.log("SI_SYNC_REPORT "+JSON.stringify(telemetry));for(const p of pending.values())clearTimeout(p.timer);pending.clear();rl.close();child.stdin.end();child.kill();}
+}
+
+await run();
