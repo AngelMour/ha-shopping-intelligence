@@ -62,6 +62,7 @@ async function send(receipt){
  if(!res.ok)throw new Error("Home Assistant HTTP "+res.status+"; stopped without retrying");
  await res.arrayBuffer();
 }
+import { isDeepStrictEqual } from "node:util";
 import { spawn } from "node:child_process";
 import readline from "node:readline";
 import { createHash } from "node:crypto";
@@ -76,38 +77,174 @@ function cache(){
  try{const obj=JSON.parse(readFileSync(file,"utf8"));if(obj.version===1&&obj.endpoint===digest(endpoint.href)&&obj.entries&&typeof obj.entries==="object")entries=obj.entries;}catch(e){if(e.code!=="ENOENT")console.log("Checkpoint unreadable; full resync required.");}
  return {entries,save(){writeFileSync(file+".tmp",JSON.stringify({version:1,endpoint:digest(endpoint.href),entries}));renameSync(file+".tmp",file);}};
 }
-const token=process.env.WALMART_INVOICE_MCP_TOKEN;
-if(!token) throw new Error("Set WALMART_INVOICE_MCP_TOKEN first.");
-const child=spawn("cmd.exe",["/d","/c","walmart-invoice-mcp.cmd --port 8924"],{env:Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^SHOPPING_HA_/i.test(k))),stdio:["pipe","pipe","inherit"],windowsHide:true});
-const pending=new Map();let seq=0;
-const rl=readline.createInterface({input:child.stdout});
-rl.on("line",line=>{try{const m=JSON.parse(line);const p=pending.get(m.id);if(p){pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(exporterError(m.error.message, m.error.code)):p.resolve(m.result);}}catch{}});
-child.on("error",()=>{for(const p of pending.values()){clearTimeout(p.timer);p.reject(new Error("Helper startup failed"));}pending.clear();});
+const pending = new Map();
+let child, rl, stopped;
+let seq = 0;
+
+function failure(outcome = "transient_error", local = false) {
+  // Neither MCP diagnostics nor JSON-RPC error data belong in collector logs.
+  return Object.assign(new Error("Exporter request failed."), { outcome, local });
+}
+
+function stopHelper(error = failure()) {
+  stopped = error;
+  for (const p of pending.values()) {
+    clearTimeout(p.timer);
+    p.reject(error);
+  }
+  pending.clear();
+}
+
+function startHelper() {
+  if (!process.env.WALMART_INVOICE_MCP_TOKEN?.trim()) throw failure("reconnect_required", true);
+  try {
+    child = spawn("cmd.exe", ["/d", "/c", "walmart-invoice-mcp.cmd --port 8924"], {
+      env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^SHOPPING_HA_/i.test(k))),
+      stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
+    });
+  } catch {
+    throw failure();
+  }
+  child.on("error", () => stopHelper());
+  child.on("exit", () => stopHelper());
+  child.on("close", () => stopHelper());
+  child.stdin.on("error", () => stopHelper());
+  child.stdout.on("error", () => stopHelper());
+  rl = readline.createInterface({ input: child.stdout });
+  rl.on("close", () => stopHelper());
+  rl.on("line", line => {
+    try {
+      const message = JSON.parse(line);
+      if (!isObject(message)) throw failure();
+      if (!("id" in message) && typeof message.method === "string") return; // notification
+      const p = pending.get(message.id);
+      if (!p || ("jsonrpc" in message && message.jsonrpc !== "2.0")) throw failure();
+      if ("error" in message) throw exporterError(message.error);
+      if (!isObject(message.result)) throw failure();
+      pending.delete(message.id);
+      clearTimeout(p.timer);
+      p.resolve(message.result);
+    } catch (error) {
+      stopHelper(error.outcome ? error : failure());
+    }
+  });
+}
+
 function request(method,params){
+ if (stopped) throw stopped;
  const label=method==="tools/call"?params.name:method;
  const id=++seq;
  const timeout=label==="get_status"?5000:60000;
  console.log(new Date().toISOString(),"MCP start:",label,"request",id);
  return new Promise((resolve,reject)=>{
-   const timer=setTimeout(()=>{pending.delete(id);reject(new Error("MCP timeout: "+label+" request "+id));},timeout);
+   const timer = setTimeout(() => {
+     pending.delete(id);
+     reject(Object.assign(failure(), { timeout: true }));
+   }, timeout);
    pending.set(id,{resolve:r=>{console.log(new Date().toISOString(),"MCP complete:",label,"request",id);resolve(r);},reject,timer});
    child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");
  });
 }
-function exporterError(message, code) {
-  const error = new Error("Exporter request failed.");
-  if (code === -32601) {
-    error.outcome = "unsupported";
-  } else if (typeof message === "string" && /\b(?:not (?:signed|logged) in|(?:sign|log)[ -]?in required|authentication required|authorization (?:required|expired|missing)|session expired|consent required|captcha|mfa required)\b/i.test(message)) {
-    error.outcome = "reconnect_required";
+
+const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+
+// Examine only control fields, never arbitrary receipt/product text.
+function classifyFailure(detail) {
+  const text = JSON.stringify(detail ?? "").replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ").toLowerCase();
+  if (/not connected|extension disconnected|pairing token|ai actions are disabled|missing host permission/.test(text)) {
+    return failure("reconnect_required", true);
   }
-  return error;
+  const challenge = /\b(?:unauthori[sz]ed|forbidden|captcha|mfa|2fa|reconnect required|signed out|not (?:signed|logged) in|unauthenticated|not (?:authenticated|authori[sz]ed)|(?:must|please) (?:sign|log) ?in|401|403)\b/;
+  const refusal = /\b(?:sign ?in|log ?in|(?:re)?auth(?:entication|ori[sz]ation)?|consent|session|permission|access|challenge|token) (?:is )?(?:needed|required|expired|missing|denied|revoked|refused|invalid|failed)\b/;
+  const prompt = /\b(?:requires?|missing|expired|invalid) (?:auth(?:entication|ori[sz]ation)?|consent|sign ?in|log ?in)\b/;
+  if (challenge.test(text) || refusal.test(text) || prompt.test(text)) {
+    return failure("reconnect_required");
+  }
+  if (detail?.code === -32601 || detail?.error?.code === -32601 || /\b(?:unsupported|not supported|(?:method|tool) not found|unknown tool)\b/.test(text)) {
+    return failure("unsupported");
+  }
 }
 
-function decode(r){if(r.isError)throw exporterError((r.content??[]).find(item=>item.type==="text")?.text);if(r.structuredContent)return r.structuredContent;for(const x of r.content??[]){if(x.type==="text"){try{return JSON.parse(x.text);}catch{}}}throw new Error("No structured JSON result.");}
+function exporterError(detail) {
+  return classifyFailure(detail) ?? failure();
+}
 
-// Audit only: no receipt values printed, no writes.
-function records(x){if(Array.isArray(x))return x.filter(v=>v&&typeof v==="object"&&("invoice" in v||"summary" in v));if(x&&typeof x==="object"){for(const v of Object.values(x)){const a=records(v);if(a.length)return a;}}return [];}
+function checkOutcome(value) {
+  if (!isObject(value)) throw exporterError(value);
+  const { error, message, reason, code, status, outcome, stoppedEarly, failed } = value;
+  const problem = classifyFailure({ error, message, reason, code, status, outcome, stoppedEarly, failed,
+    errorCode: value.errorCode, errorMessage: value.errorMessage });
+  if (problem) throw problem;
+  // Defensive negative signals only. None of these can establish a live session.
+  const promptFlag = /^(?:(?:requires?|needs?)(?:auth|authentication|authorization|signin|login|consent)|(?:auth|authentication|authorization|signin|login|consent)required)$/i;
+  if (Object.entries(value).some(([key, flag]) => flag === true && promptFlag.test(key.replaceAll("_", ""))) ||
+      value.authenticated === false || value.authorized === false ||
+      [value.authorization, value.consent].some(flag => flag === false ||
+        (typeof flag === "string" && /^(?:required|expired|missing|denied|refused|revoked)$/i.test(flag)))) {
+    throw failure("reconnect_required");
+  }
+  if (("isError" in value && value.isError !== false) || error || value.errorCode || value.errorMessage ||
+      stoppedEarly || value.cancelled === true ||
+      (Array.isArray(failed) ? failed.length : failed) ||
+      ["ok", "success", "started"].some(key => key in value && value[key] !== true) ||
+      [status, outcome, code].some(flag => typeof flag === "string" && /error|fail|denied|refused|cancel|transient|timeout|unavailable/i.test(flag))) {
+    throw failure();
+  }
+}
+
+function decode(name, result) {
+  const payloads = [];
+  const errors = [];
+  if ("structuredContent" in result) payloads.push(result.structuredContent);
+  if ("content" in result) {
+    if (!Array.isArray(result.content)) throw failure();
+    for (const item of result.content) {
+      if (item?.type !== "text" || typeof item.text !== "string") throw failure();
+      try { payloads.push(JSON.parse(item.text)); }
+      catch { errors.push(item.text); }
+    }
+  }
+  // Never let a success-looking representation mask an error in another block.
+  if (result.isError === true) throw exporterError([result.error, result.message, errors, payloads]);
+  checkOutcome(result);
+  if (errors.length) throw exporterError(errors);
+  if (!payloads.length) throw failure();
+  for (const data of payloads) {
+    if (Array.isArray(data) && name === "export_orders") continue;
+    checkOutcome(data);
+    if (name !== "get_status" && data.connected === false) throw failure("reconnect_required", true);
+    if (name === "get_status" && "providers" in data) {
+      if (!isObject(data.providers)) throw failure();
+      if ("WALMART_US" in data.providers) checkOutcome(data.providers.WALMART_US);
+    }
+  }
+  const [data] = payloads;
+  if (payloads.some(other => !isDeepStrictEqual(other, data))) throw failure();
+  const field = { get_status: "connected", get_collection_progress: "isCollecting", get_invoice_job: "running" }[name];
+  if (field && typeof data[field] !== "boolean") throw failure();
+  if ((name === "start_collection" || name === "collect_invoices") &&
+      ![data.started, data.success, data.ok].includes(true)) throw failure();
+  return data;
+}
+
+async function call(name, args = {}) {
+  return decode(name, await request("tools/call", { name, arguments: args }));
+}
+
+// Preserve the legacy bare array and the extension’s paged orders object.
+function records(data) {
+  const rows = Array.isArray(data) ? data : data.orders;
+  if (!Array.isArray(rows) || (data.provider != null && data.provider !== "WALMART_US")) throw failure();
+  for (const row of rows) {
+    checkOutcome(row);
+    if (!("summary" in row || "invoice" in row) || (row.summary != null && !isObject(row.summary))) throw failure();
+    if (row.invoice != null && (!isObject(row.invoice) || !Array.isArray(row.invoice.items) ||
+        !row.invoice.items.every(isObject))) throw failure();
+  }
+  return rows;
+}
+
 function cents(s){const t=String(s??"").trim().replace(/[$,]/g,"");if(!/^\d+(\.\d{1,2})?$/.test(t))return null;return Math.round(Number(t)*100);}
 // Classify only explicit city/state/ZIP evidence; never transmit address.
 function household(i){
@@ -161,23 +298,21 @@ function signalReconnect() {
 }
 
 async function checkReceiptAccess() {
-  const status = decode(await request("tools/call", { name: "get_status", arguments: {} }));
+  const status = await call("get_status");
   if (status.connected !== true) {
-    console.log("Exporter connection requires attention. Check the local helper and Chrome extension.");
-    return { retailer_authorization: "unknown", receipt_access: "reconnect_required" };
+    throw failure("reconnect_required", true);
   }
-  const result = decode(await request("tools/call", {
-    name: "export_orders",
-    arguments: { provider: "WALMART_US", includeInvoices: true, limit: 1, offset: 0 },
-  }));
-  const hasInvoice = records(result).some(row => Array.isArray(row.invoice?.items) && row.invoice.items.length);
+  const result = await call("export_orders", { provider: "WALMART_US", includeInvoices: true, limit: 1, offset: 0 });
+  const hasInvoice = records(result).some(row => row.invoice?.items.some(item =>
+    typeof item.productName === "string" && item.productName.trim()));
   return { retailer_authorization: "unknown", receipt_access: hasInvoice ? "verified_local_export" : "unknown" };
 }
 
 async function run() {
 
 try{
- await request("initialize",{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"shopping-intelligence-preview",version:"0.1.0"}});
+ startHelper();
+ checkOutcome(await request("initialize",{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"shopping-intelligence-preview",version:"0.1.0"}}));
  child.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
  if (readiness) {
    const result = await checkReceiptAccess();
@@ -190,15 +325,14 @@ try{
  const connectDeadline=Date.now()+90000;
  for(;Date.now()<connectDeadline;){
    try{
-     const status=decode(await request("tools/call",{name:"get_status",arguments:{}}));
+     const status=await call("get_status");
      if(status.connected===true){connected=true;break;}
-   }catch(error){if(error.outcome)throw error;}
+   }catch(error){if(!error.timeout)throw error;}
    await new Promise(resolve=>setTimeout(resolve,2000));
  }
  if(!connected){telemetry.outcome="reconnect_required";throw new Error("Extension did not connect. Open its settings and verify AI access, port 8924 and pairing token.");}
  console.log(new Date().toISOString(),"Extension connected.");
  if(collect){
-   const call=async(name,args={})=>decode(await request("tools/call",{name,arguments:args}));
    const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
    const before=await call("get_collection_progress");
    const previousJob=await call("get_invoice_job");
@@ -206,14 +340,11 @@ try{
    const now=new Date();const from=new Date(now);from.setDate(from.getDate()-30);
    const localDate=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");
    console.log("Starting Walmart order discovery:",localDate(from),"through",localDate(now));
-   const started=await call("start_collection",{provider:"WALMART_US",incremental:true,fastFetch:false,fromDate:localDate(from),toDate:localDate(now)});
-   if(started?.success===false||started?.ok===false||started?.error)throw new Error("Order discovery rejected.");
+   await call("start_collection",{provider:"WALMART_US",incremental:true,fastFetch:false,fromDate:localDate(from),toDate:localDate(now)});
    let observed=false,completed=false;
    const discoveryDeadline=Date.now()+8*60000;
    while(Date.now()<discoveryDeadline){
      const p=await call("get_collection_progress");
-     if(typeof p.isCollecting!=="boolean")throw new Error("Unknown order collection state.");
-     if(p.error||p.failed===true||p.cancelled===true)throw new Error("Order discovery reported failure.");
      if(p.isCollecting){observed=true;console.log("Discovery progress: page",p.currentPage,"orders",p.ordersFound);}
      else if(observed){completed=true;console.log("Order discovery stopped; orders reported:",p.ordersFound);break;}
      await pause(1000);
@@ -233,13 +364,11 @@ try{
      console.log("No missing invoices; skipping invoice collection.");
    }else{
    console.log("Starting missing invoice collection.");
-   const launched=await call("collect_invoices",{provider:"WALMART_US"});
-   if(launched?.success===false||launched?.ok===false||launched?.error)throw new Error("Invoice job rejected.");
+   await call("collect_invoices",{provider:"WALMART_US"});
    const invoiceDeadline=Date.now()+12*60000;
    let invoiceDone=false,invoiceObserved=false;
    while(Date.now()<invoiceDeadline){
      const p=await call("get_invoice_job");
-     if(typeof p.running!=="boolean")throw new Error("Unknown invoice job state.");
      if(p.running)invoiceObserved=true;
      const fresh=invoiceObserved||(p.startedAt!=null&&p.startedAt!==previousJob.startedAt);
      if(!p.running&&fresh){
@@ -259,7 +388,7 @@ try{
  const seen=new Set(); const receipts=[];
  let inventoryComplete=false;
  for(let offset=0;offset<10000;offset+=50){
- const r=decode(await request("tools/call",{name:"export_orders",arguments:{provider:"WALMART_US",includeInvoices:true,limit:50,offset}}));
+ const r=await call("export_orders",{provider:"WALMART_US",includeInvoices:true,limit:50,offset});
  const rows=records(r);
  if(!rows.length){if(offset===0)throw new Error("No recognized invoice records in export.");inventoryComplete=true;break;}
  for(const order of rows){
@@ -317,17 +446,28 @@ try{
 }catch(e){
   if (e.outcome) telemetry.outcome = e.outcome;
   if (telemetry.discovered > 0) telemetry.outcome = "partial";
-  if (e.outcome === "reconnect_required") console.error(signalReconnect());
+  if (readiness && (!e.outcome || e.outcome === "transient_error")) {
+    console.error("Local exporter check failed. Check the helper and retry explicitly.");
+  }
+  if (e.local) console.error("Check the local exporter, Chrome extension permissions and pairing before retrying.");
+  else if (e.outcome === "reconnect_required") console.error(signalReconnect());
   if (readiness) {
     const outcome = e.outcome ?? "transient_error";
-    const authorization = outcome === "reconnect_required" ? outcome : "unknown";
+    const authorization = !e.local && outcome === "reconnect_required" ? outcome : "unknown";
     console.log("SI_RECEIPT_ACCESS " + JSON.stringify({ retailer_authorization: authorization, receipt_access: outcome }));
   } else {
     console.error("Import stopped:", e.message);
   }
   process.exitCode = 1;
 }
-finally{if(write)console.log("SI_SYNC_REPORT "+JSON.stringify(telemetry));for(const p of pending.values())clearTimeout(p.timer);pending.clear();rl.close();child.stdin.end();child.kill();}
+finally {
+  if (write) console.log("SI_SYNC_REPORT " + JSON.stringify(telemetry));
+  for (const p of pending.values()) clearTimeout(p.timer);
+  pending.clear();
+  rl?.close();
+  child?.stdin.end();
+  child?.kill();
+}
 }
 
 await run();

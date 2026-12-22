@@ -136,3 +136,159 @@ test("the existing scheduled invocation stops immediately on an explicit consent
   assert.equal(existsSync(collector.transfers), false);
   assert.equal(existsSync(collector.checkpoint), false);
 });
+
+const readiness = ["--check-receipt-access"];
+const scheduled = ["--collect", "--changed"];
+const textBlock = text => ({ type: "text", text });
+const reply = (tool, result, occurrence = 1) => ({
+  SI_TOOL: tool, SI_RESULT: JSON.stringify(result), SI_OCCURRENCE: String(occurrence),
+});
+
+function stopped(collector, args, env, expected, authorization = "unknown") {
+  const result = collector.run(args, env);
+  assert.equal(result.status, 1, result.stdout);
+  const prefix = args === readiness ? "SI_RECEIPT_ACCESS " : "SI_SYNC_REPORT ";
+  const reports = result.stdout.split(/\r?\n/).filter(line => line.startsWith(prefix));
+  assert.equal(reports.length, 1, result.stdout);
+  const report = JSON.parse(reports[0].slice(prefix.length));
+  assert.deepEqual(report, args === readiness
+    ? { retailer_authorization: authorization, receipt_access: expected }
+    : { outcome: expected, discovered: 0, accepted: 0, unchanged: 0, failed: 0 });
+  assert.doesNotMatch(result.stdout + result.stderr, /synthetic private detail|verified_local_export|Import complete/);
+  assert.equal(existsSync(collector.transfers), false);
+  assert.equal(existsSync(collector.checkpoint), false);
+  return result;
+}
+
+test("local configuration and helper startup failures emit one safe readiness result", t => {
+  const collector = installedCollector(t);
+  for (const env of [{ WALMART_INVOICE_MCP_TOKEN: "" }, { WALMART_INVOICE_MCP_TOKEN: "  " }]) {
+    const result = stopped(collector, readiness, env, "reconnect_required");
+    assert.doesNotMatch(result.stdout, /MCP start/);
+    assert.match(result.stderr, /local exporter/);
+  }
+  for (const startup of ["throw", "exit", "error"]) {
+    const result = stopped(collector, readiness, { SI_STARTUP: startup }, "transient_error");
+    assert.doesNotMatch(result.stdout, /get_status|export_orders/);
+  }
+  const disconnected = { isError: true, content: [textBlock("Browser extension is not connected")] };
+  const result = stopped(collector, readiness, reply("get_status", disconnected), "reconnect_required");
+  assert.doesNotMatch(result.stderr, /Open Walmart/);
+});
+
+test("refusals override connected and idle flags at every pre-discovery boundary", t => {
+  const collector = installedCollector(t);
+  for (const [tool, flags] of [
+    ["get_status", { connected: true }],
+    ["get_collection_progress", { isCollecting: false }],
+    ["get_invoice_job", { running: false, failed: [] }],
+  ]) {
+    for (const refusal of [
+      { structuredContent: { ...flags, error: { code: "AUTH_REQUIRED", message: "synthetic private detail" } } },
+      { content: [textBlock(JSON.stringify({ ...flags, success: false, message: "Consent required" }))] },
+      { isError: true, structuredContent: flags, content: [textBlock("Failed"), textBlock("Session expired")] },
+      { structuredContent: flags, content: [textBlock(JSON.stringify({ ...flags, outcome: "reconnect_required" }))] },
+    ]) {
+      const result = stopped(collector, scheduled, reply(tool, refusal), "reconnect_required");
+      assert.equal(result.stdout.match(/MCP start: get_status/g)?.length, 1);
+      assert.equal(result.stdout.split("MCP start: ").at(-1).split(" ")[0], tool);
+      assert.doesNotMatch(result.stdout, /start_collection|collect_invoices|export_orders/);
+      assert.match(result.stderr, /retry explicitly/);
+    }
+  }
+});
+
+test("status and export refusals cannot produce a successful receipt check", t => {
+  const collector = installedCollector(t);
+  const invoice = { invoice: { items: [{ productName: "Synthetic" }] } };
+  for (const [tool, result] of [
+    ["get_status", { structuredContent: { connected: true, providers: { WALMART_US: { error: "Sign-in required" } } } }],
+    ["get_status", { structuredContent: { connected: true, consentRequired: true } }],
+    ["get_status", { structuredContent: { connected: true, authorization: "expired" } }],
+    ["get_status", { structuredContent: { connected: true, error: "Authentication required" } }],
+    ["get_status", { content: [textBlock('{"connected":true,"error":"AUTHORIZATION_EXPIRED"}')] }],
+    ["export_orders", { structuredContent: { orders: [invoice], ok: false, reason: "MFA required" } }],
+    ["export_orders", { isError: true, structuredContent: { error: "Session expired" } }],
+  ]) {
+    const check = stopped(collector, readiness, reply(tool, result), "reconnect_required", "reconnect_required");
+    assert.doesNotMatch(check.stdout, /start_collection|collect_invoices/);
+    if (tool === "get_status") assert.doesNotMatch(check.stdout, /export_orders/);
+  }
+});
+
+test("malformed, unsupported and transient results stop without a prompt retry or partial export", t => {
+  const collector = installedCollector(t);
+  for (const result of [
+    null, {}, { content: [textBlock("{")] }, { content: [{}] },
+    { structuredContent: { connected: "true" } },
+    { structuredContent: { connected: true, ok: false, error: "synthetic private detail" } },
+    { structuredContent: { connected: true, outcome: "transient_error" } },
+    { isError: true, content: [textBlock("Temporary failure: synthetic private detail")] },
+    { isError: "false", structuredContent: { connected: true } },
+    { structuredContent: { connected: true }, content: [textBlock('{"connected":false}')] },
+  ]) {
+    for (const args of [readiness, scheduled]) {
+      const check = stopped(collector, args, reply("get_status", result), "transient_error");
+      assert.equal(check.stdout.match(/MCP start: get_status/g)?.length, 1);
+      assert.doesNotMatch(check.stdout, /get_collection_progress|start_collection|export_orders/);
+    }
+  }
+  for (const [tool, data] of [
+    ["get_collection_progress", { isCollecting: "false" }],
+    ["get_collection_progress", { isCollecting: false, failed: true }],
+    ["get_invoice_job", { running: null }],
+    ["get_invoice_job", { running: false, success: false }],
+  ]) {
+    const result = stopped(collector, scheduled, reply(tool, { structuredContent: data }), "transient_error");
+    assert.doesNotMatch(result.stdout, /start_collection|collect_invoices|export_orders/);
+  }
+  stopped(collector, readiness, { SI_TOOL: "get_status", SI_BAD_JSON: "1" }, "transient_error");
+  stopped(collector, readiness, reply("get_status", { isError: true, content: [textBlock("Unknown tool")] }), "unsupported");
+  for (const data of [{}, { orders: "bad" }, [{ invoice: { items: [null] } }], [{ summary: {} }, null]]) {
+    stopped(collector, readiness, reply("export_orders", { structuredContent: data }), "transient_error");
+  }
+  const empty = { structuredContent: { orders: [] } };
+  stopped(collector, readiness, reply("export_orders", empty), "unknown");
+});
+
+test("consistent MCP representations and a named line are required for verified export access", t => {
+  const collector = installedCollector(t);
+  const data = { connected: true, providers: { WALMART_US: { orders: 4 } } };
+  const status = { structuredContent: data, content: [textBlock(JSON.stringify(data))], isError: false };
+  const result = collector.run(readiness, reply("get_status", status));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /"retailer_authorization":"unknown","receipt_access":"verified_local_export"/);
+  const unusable = { orders: [{ invoice: { items: [{}] } }] };
+  stopped(collector, readiness, reply("export_orders", { structuredContent: unusable }), "unknown");
+});
+
+test("later refusal stops the next action and prevents any transfer", t => {
+  const collector = installedCollector(t);
+  for (const [tool, occurrence, data] of [
+    ["start_collection", 1, { started: true, error: "Not signed in" }],
+    ["get_collection_progress", 2, { isCollecting: false, stoppedEarly: "captcha" }],
+    ["export_orders", 1, { orders: [], message: "Login required" }],
+    ["collect_invoices", 1, { started: true, reason: "Consent denied" }],
+    ["get_invoice_job", 2, { running: true, error: "session expired" }],
+  ]) {
+    const env = { ...reply(tool, { structuredContent: data }, occurrence), SI_MISSING_INVOICE: "1" };
+    const result = stopped(collector, scheduled, env, "reconnect_required");
+    assert.equal(result.stdout.split("MCP start: ").at(-1).split(" ")[0], tool);
+    if (tool === "export_orders") assert.doesNotMatch(result.stdout, /collect_invoices/);
+  }
+});
+
+test("only a separate run after user resolution can resume the scheduled invocation", t => {
+  const collector = installedCollector(t);
+  const refused = reply("get_invoice_job", { structuredContent: { running: false, error: "Consent required" } });
+  const first = stopped(collector, scheduled, refused, "reconnect_required");
+  assert.doesNotMatch(first.stdout, /start_collection|collect_invoices/);
+  const check = collector.run(readiness, { SI_TEXT: "1" });
+  assert.equal(check.status, 0, check.stderr);
+  assert.match(check.stdout, /"retailer_authorization":"unknown","receipt_access":"verified_local_export"/);
+  assert.equal(existsSync(collector.transfers), false);
+  const resolved = collector.run(scheduled, { SI_TEXT: "1" });
+  assert.equal(resolved.status, 0, resolved.stderr);
+  assert.match(resolved.stdout, /"outcome":"complete","discovered":4,"accepted":4/);
+  assert.equal(readFileSync(collector.transfers, "utf8").trim().split("\n").length, 4);
+});
