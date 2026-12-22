@@ -198,6 +198,33 @@ test("refusals override connected and idle flags at every pre-discovery boundary
   }
 });
 
+test("imperative prompts stop once even without an error or failure flag", t => {
+  const collector = installedCollector(t);
+  for (const [tool, flags, message] of [
+    ["get_status", { connected: true }, "Sign in to continue"],
+    ["get_status", { connected: true }, "Please reauthenticate to continue"],
+    ["get_status", { connected: true }, "You need to sign in"],
+    ["get_collection_progress", { isCollecting: false }, "Log in again"],
+    ["get_invoice_job", { running: false }, "Please grant consent to proceed"],
+  ]) {
+    const data = { ...flags, message };
+    for (const envelope of [
+      { structuredContent: data },
+      { content: [textBlock(JSON.stringify(data))] },
+    ]) {
+      const env = reply(tool, envelope);
+      const result = stopped(collector, scheduled, env, "reconnect_required");
+      assert.equal(result.stdout.match(/MCP start: get_status/g)?.length, 1);
+      assert.equal(result.stdout.split("MCP start: ").at(-1).split(" ")[0], tool);
+      assert.doesNotMatch(result.stdout, /start_collection|collect_invoices|export_orders/);
+      if (tool === "get_status") {
+        const check = stopped(collector, readiness, env, "reconnect_required", "reconnect_required");
+        assert.doesNotMatch(check.stdout, /export_orders/);
+      }
+    }
+  }
+});
+
 test("status and export refusals cannot produce a successful receipt check", t => {
   const collector = installedCollector(t);
   const invoice = { invoice: { items: [{ productName: "Synthetic" }] } };
@@ -253,7 +280,7 @@ test("malformed, unsupported and transient results stop without a prompt retry o
 
 test("consistent MCP representations and a named line are required for verified export access", t => {
   const collector = installedCollector(t);
-  const data = { connected: true, providers: { WALMART_US: { orders: 4 } } };
+  const data = { connected: true, message: "Sign-in successful", providers: { WALMART_US: { orders: 4 } } };
   const status = { structuredContent: data, content: [textBlock(JSON.stringify(data))], isError: false };
   const result = collector.run(readiness, reply("get_status", status));
   assert.equal(result.status, 0, result.stderr);
@@ -275,6 +302,61 @@ test("later refusal stops the next action and prevents any transfer", t => {
     const result = stopped(collector, scheduled, env, "reconnect_required");
     assert.equal(result.stdout.split("MCP start: ").at(-1).split(" ")[0], tool);
     if (tool === "export_orders") assert.doesNotMatch(result.stdout, /collect_invoices/);
+  }
+});
+
+test("retained interruptions require a clean manual exporter result across collector launches", t => {
+  for (const [tool, occurrence, previous, clean, outcome, guidance] of [
+    ["get_collection_progress", 3, { isCollecting: false, stoppedEarly: "challenge", stoppedAtPage: 2 },
+      { isCollecting: false, ordersFound: 4 }, "reconnect_required", /manual collection/],
+    ["get_collection_progress", 3, { isCollecting: false, stoppedEarly: "incomplete", stoppedAtPage: 2 },
+      { isCollecting: false, ordersFound: 4 }, "transient_error", /manual collection/],
+    ["get_invoice_job", 2, {
+      running: false, total: 1, done: 1, saved: 0, startedAt: 10, finishedAt: 11,
+      failed: [{ orderNumber: "synthetic private detail", reason: "Session expired" }],
+    }, { running: false, total: 1, done: 1, saved: 1, failed: [], startedAt: 20, finishedAt: 21 },
+    "reconnect_required", /manual invoice job/],
+  ]) {
+    const collector = installedCollector(t);
+    // Model a single extension snapshot surviving separate installed-script processes.
+    let snapshot = { structuredContent: previous };
+    const current = stopped(collector, scheduled, {
+      ...reply(tool, snapshot, occurrence), SI_MISSING_INVOICE: "1",
+    }, outcome);
+    assert.match(current.stdout, /start_collection/);
+    assert.doesNotMatch(current.stderr, /previous exporter/);
+    assert.equal(current.stderr.includes("Open Walmart"), outcome === "reconnect_required");
+
+    // Local access can succeed without clearing an old failure or verifying sign-in.
+    const cached = collector.run(readiness, reply(tool, snapshot));
+    assert.equal(cached.status, 0);
+    assert.match(cached.stdout, /"retailer_authorization":"unknown"/);
+    for (let retry = 0; retry < 2; retry++) {
+      const blocked = stopped(collector, scheduled, reply(tool, snapshot), outcome);
+      assert.match(blocked.stderr, guidance);
+      assert.equal(blocked.stderr.includes("Open Walmart"), outcome === "reconnect_required");
+      assert.doesNotMatch(blocked.stdout, /start_collection|collect_invoices|export_orders/);
+    }
+    // Only the simulated manual exporter operation replaces the retained result.
+    snapshot = { structuredContent: clean };
+    const resolved = collector.run(scheduled, reply(tool, snapshot));
+    assert.equal(resolved.status, 0, resolved.stderr);
+    assert.match(resolved.stdout, /"outcome":"complete","discovered":4,"accepted":4/);
+    assert.equal(readFileSync(collector.transfers, "utf8").trim().split("\n").length, 4);
+  }
+});
+
+test("idle history cannot mask a current refusal, running job or unfinished recovery", t => {
+  const collector = installedCollector(t);
+  for (const [tool, state, outcome] of [
+    ["get_collection_progress", { isCollecting: false, stoppedEarly: "incomplete", error: "Consent required" }, "reconnect_required"],
+    ["get_invoice_job", { running: false, failed: [{ reason: "fetch unavailable" }] }, "transient_error"],
+    ["get_invoice_job", { running: true, failed: [] }, "transient_error"],
+    ["get_invoice_job", { running: false, total: 2, done: 1, saved: 1, failed: [] }, "transient_error"],
+  ]) {
+    const result = stopped(collector, scheduled, reply(tool, { structuredContent: state }), outcome);
+    assert.doesNotMatch(result.stdout, /start_collection|collect_invoices|export_orders/);
+    if (state.error || state.running) assert.doesNotMatch(result.stderr, /previous exporter/);
   }
 });
 

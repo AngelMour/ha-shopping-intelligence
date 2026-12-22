@@ -155,10 +155,13 @@ function classifyFailure(detail) {
   if (/not connected|extension disconnected|pairing token|ai actions are disabled|missing host permission/.test(text)) {
     return failure("reconnect_required", true);
   }
-  const challenge = /\b(?:unauthori[sz]ed|forbidden|captcha|mfa|2fa|reconnect required|signed out|not (?:signed|logged) in|unauthenticated|not (?:authenticated|authori[sz]ed)|(?:must|please) (?:sign|log) ?in|401|403)\b/;
+  const challenge = /\b(?:unauthori[sz]ed|forbidden|captcha|mfa|2fa|reconnect required|signed out|not (?:signed|logged) in|unauthenticated|not (?:authenticated|authori[sz]ed)|401|403)\b/;
   const refusal = /\b(?:sign ?in|log ?in|(?:re)?auth(?:entication|ori[sz]ation)?|consent|session|permission|access|challenge|token) (?:is )?(?:needed|required|expired|missing|denied|revoked|refused|invalid|failed)\b/;
   const prompt = /\b(?:requires?|missing|expired|invalid) (?:auth(?:entication|ori[sz]ation)?|consent|sign ?in|log ?in)\b/;
-  if (challenge.test(text) || refusal.test(text) || prompt.test(text)) {
+  // A control message can instruct the user directly without an error code.
+  const request = /\b(?:must|please|needs? to|required to) (?:sign ?in|log ?in|(?:re ?)?authenticate|(?:give|grant|provide) consent)\b/;
+  const action = /\b(?:sign ?in|log ?in|(?:re ?)?authenticate|(?:give|grant|provide) consent)(?: (?:again|now|to|before|first)\b|[.!]|"(?!:))/;
+  if (challenge.test(text) || refusal.test(text) || prompt.test(text) || request.test(text) || action.test(text)) {
     return failure("reconnect_required");
   }
   if (detail?.code === -32601 || detail?.error?.code === -32601 || /\b(?:unsupported|not supported|(?:method|tool) not found|unknown tool)\b/.test(text)) {
@@ -173,6 +176,7 @@ function exporterError(detail) {
 function checkOutcome(value) {
   if (!isObject(value)) throw exporterError(value);
   const { error, message, reason, code, status, outcome, stoppedEarly, failed } = value;
+  if (stoppedEarly === "challenge") throw failure("reconnect_required");
   const problem = classifyFailure({ error, message, reason, code, status, outcome, stoppedEarly, failed,
     errorCode: value.errorCode, errorMessage: value.errorMessage });
   if (problem) throw problem;
@@ -193,7 +197,35 @@ function checkOutcome(value) {
   }
 }
 
-function decode(name, result) {
+// The exporter keeps last-run results until a new operation replaces them.
+// Inspect current errors separately, then block on unresolved history too.
+function checkPriorJob(name, data) {
+  if (name === "get_collection_progress" && data.isCollecting === false &&
+      ["challenge", "incomplete"].includes(data.stoppedEarly)) {
+    const { stoppedEarly, ...current } = data;
+    checkOutcome(current);
+    const outcome = stoppedEarly === "challenge" ? "reconnect_required" : "transient_error";
+    throw Object.assign(failure(outcome), { prior: "collection" });
+  }
+  if (name === "get_invoice_job" && data.running === false) {
+    const { failed, ...current } = data;
+    const { total, done, saved } = data;
+    checkOutcome(current);
+    if ("failed" in data && !Array.isArray(failed)) throw failure();
+    if (failed?.length) {
+      throw Object.assign(exporterError(failed), { prior: "invoice job" });
+    }
+    if (["total", "done", "saved"].some(key => key in data) &&
+        (!Number.isSafeInteger(total) || total < 0 || done !== total || saved !== total ||
+         !Array.isArray(failed))) {
+      throw Object.assign(failure(), { prior: "invoice job" });
+    }
+    return;
+  }
+  checkOutcome(data);
+}
+
+function decode(name, result, beforeDiscovery = false) {
   const payloads = [];
   const errors = [];
   if ("structuredContent" in result) payloads.push(result.structuredContent);
@@ -212,7 +244,8 @@ function decode(name, result) {
   if (!payloads.length) throw failure();
   for (const data of payloads) {
     if (Array.isArray(data) && name === "export_orders") continue;
-    checkOutcome(data);
+    if (beforeDiscovery && isObject(data)) checkPriorJob(name, data);
+    else checkOutcome(data);
     if (name !== "get_status" && data.connected === false) throw failure("reconnect_required", true);
     if (name === "get_status" && "providers" in data) {
       if (!isObject(data.providers)) throw failure();
@@ -228,8 +261,8 @@ function decode(name, result) {
   return data;
 }
 
-async function call(name, args = {}) {
-  return decode(name, await request("tools/call", { name, arguments: args }));
+async function call(name, args = {}, { beforeDiscovery = false } = {}) {
+  return decode(name, await request("tools/call", { name, arguments: args }), beforeDiscovery);
 }
 
 // Preserve the legacy bare array and the extension’s paged orders object.
@@ -334,8 +367,8 @@ try{
  console.log(new Date().toISOString(),"Extension connected.");
  if(collect){
    const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-   const before=await call("get_collection_progress");
-   const previousJob=await call("get_invoice_job");
+   const before=await call("get_collection_progress", {}, { beforeDiscovery: true });
+   const previousJob=await call("get_invoice_job", {}, { beforeDiscovery: true });
    if(before.isCollecting!==false||previousJob.running!==false)throw new Error("Existing collection job or unknown state; refusing overlap.");
    const now=new Date();const from=new Date(now);from.setDate(from.getDate()-30);
    const localDate=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");
@@ -451,6 +484,11 @@ try{
   }
   if (e.local) console.error("Check the local exporter, Chrome extension permissions and pairing before retrying.");
   else if (e.outcome === "reconnect_required") console.error(signalReconnect());
+  if (e.prior) {
+    console.error("The previous exporter " + e.prior + " did not finish successfully. " +
+      "Complete a manual " + e.prior + " in the exporter and verify a clean result before retrying. " +
+      "If unavailable, leave collection stopped. A cached receipt check cannot clear this failure.");
+  }
   if (readiness) {
     const outcome = e.outcome ?? "transient_error";
     const authorization = !e.local && outcome === "reconnect_required" ? outcome : "unknown";

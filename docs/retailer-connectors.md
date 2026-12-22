@@ -100,8 +100,10 @@ The collector accepts JSON in MCP text blocks and compatible
 [`structuredContent`](https://modelcontextprotocol.io/specification/2025-11-25/server/tools).
 If both are present they must agree. A JSON-RPC error, MCP tool error,
 malformed reply, failed outcome or explicit refusal stops the operation.
-For example, `error.message`, `reason`, `code`, or `outcome` may carry an
-authorization or consent refusal even alongside a successful-looking flag.
+For example, `error.message`, `message`, `reason`, `code`, or `outcome` may
+carry an authorization or consent refusal alongside a successful-looking
+flag. Recognized prompts such as "Sign in to continue" stop the run even
+without an error code. Free-form wording may vary across exporter versions.
 Negative signals are defensive checks, never proof of authentication.
 
 | Tool | What the collector checks |
@@ -125,6 +127,30 @@ responses. The unchanged Windows schedule still runs `--collect --changed`
 and retains the bounded wait for extension startup. When the exporter has
 no live session signal the collector cannot detect silent retailer expiry in
 advance. Even a successful local check leaves retailer authorization unknown.
+
+### When a previous job still blocks collection
+
+The [exporter progress tools](https://github.com/hppanpaliya/Walmart-Invoice-Exporter/blob/6649be52600f891dedabffcf0a1b820db4c70137/public/mcp-bridge.js#L270-L298)
+can return idle flags alongside the previous job's result. Restarting the
+collector, signing in or reading cached receipts does not clear that result.
+
+- For a [stopped crawl](https://github.com/hppanpaliya/Walmart-Invoice-Exporter/blob/6649be52600f891dedabffcf0a1b820db4c70137/public/background-main.js#L471-L480),
+  `challenge` requires you to handle the retailer prompt in Chrome.
+  `incomplete` indicates an unfinished crawl without evidence of a sign-in
+  problem. Inspect the cause, then complete a manual collection in the
+  exporter and confirm it finished without interruption.
+- For failed invoices, inspect the previous job, resolve any reported prompt
+  and complete a manual invoice job through a supported exporter control.
+  The [bridge initializes its own job state](https://github.com/hppanpaliya/Walmart-Invoice-Exporter/blob/6649be52600f891dedabffcf0a1b820db4c70137/public/mcp-bridge.js#L380-L394).
+  A panel download may leave that state unchanged. If your version cannot
+  produce a clean job result, leave collection stopped. Do not clear browser
+  storage or change access settings to bypass this check.
+
+Before starting discovery each invocation checks for idle tools, no current
+refusal, no retained interruption or invoice failures, and matching total,
+processed and saved counts when counters are supplied. It cannot attest to
+a manual action or a live session. The collector never starts a job to clear
+an old failure. A fresh run is subject to the same checks.
 
 Run `node --test bridge/test-walmart-history-scope.mjs` for the synthetic
 installed-script tests. They replace both the helper and transfer destination.
