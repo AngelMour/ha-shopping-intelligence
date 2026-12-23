@@ -15,7 +15,10 @@ const rows = ["2024-02-28", "2024-02-29", "2024-03-02", "2024-03-03"].map((order
   },
 }));
 childProcess.spawn = () => {
+  const startup = process.env.SI_STARTUP;
+  if (startup === "throw") throw new Error("synthetic private detail");
   let progress = 0;
+  const calls = new Map();
   const child = new EventEmitter();
   child.stdout = new PassThrough();
   child.kill = () => child.stdout.end();
@@ -23,15 +26,48 @@ childProcess.spawn = () => {
     write(chunk, encoding, done) {
       const { id, method, params } = JSON.parse(chunk);
       if (!id) return done();
-      let result = {};
+      if (startup === "exit") {
+        child.emit("exit", 1);
+        return done();
+      }
+      if (startup === "error") return done(new Error("synthetic private detail"));
+      let result = { protocolVersion: "2024-11-05", capabilities: {} };
       if (method === "tools/call") {
-        if (params.name === "get_status") result = { connected: true };
-        else if (params.name === "export_orders") result = rows;
+        if (params.name === "get_status") {
+          const failures = {
+            expired: { code: -32000, message: "Session expired: synthetic private detail" },
+            consent: { code: -32000, message: "Consent required: synthetic private detail" },
+            unsupported: { code: -32601, message: "Method not found" },
+            transient: { code: -32000, message: "Synthetic transport failure" },
+          };
+          const error = failures[process.env.SI_STATUS_FAILURE];
+          if (error) {
+            child.stdout.write(JSON.stringify({ id, error }) + "\n");
+            return done();
+          }
+          result = { connected: !process.env.SI_DISCONNECTED };
+        }
+        else if (params.name === "export_orders") {
+          result = process.env.SI_MISSING_INVOICE ? [{ summary: {}, invoice: null }] : rows;
+          if (process.env.SI_TEXT) result = { provider: "WALMART_US", orders: result };
+        }
         else if (params.name === "get_collection_progress") result = { isCollecting: ++progress === 2 };
         else if (params.name === "get_invoice_job") result = { running: false };
-        else if (params.name === "start_collection") result = { success: true };
+        else if (params.name === "start_collection") result = { started: true };
+        else if (params.name === "collect_invoices") result = { started: true };
         else throw Error("Unexpected live operation " + params.name);
-        result = { structuredContent: result };
+        const count = (calls.get(params.name) ?? 0) + 1;
+        calls.set(params.name, count);
+        result = process.env.SI_TEXT
+          ? { content: [{ type: "text", text: JSON.stringify(result) }] }
+          : { structuredContent: result };
+        if (params.name === process.env.SI_TOOL && count === Number(process.env.SI_OCCURRENCE ?? 1)) {
+          if (process.env.SI_BAD_JSON) {
+            child.stdout.write("not-json synthetic private detail\n");
+            return done();
+          }
+          result = JSON.parse(process.env.SI_RESULT);
+        }
       }
       child.stdout.write(JSON.stringify({ id, result }) + "\n");
       done();
