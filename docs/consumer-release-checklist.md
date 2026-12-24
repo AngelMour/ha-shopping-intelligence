@@ -32,3 +32,30 @@ Routine development, tests, documentation and low-risk reviewed merges may proce
 
 - PR #20 remains open; previous onboarding code head cce0778 passed Companion preview tests. Exact newer head checks not observed; no merge.
 - Clarified that the setup preview does not install or pair the desktop collector. The current Windows installer requires Node, Chrome, an interactive Windows session, a separate exporter pairing token and an HA access token. The next implementation must reduce manual configuration without exposing credentials or bundling an unreviewed dependency.
+
+## Progress — 2026-12-24
+
+Issue #32 starts from main `6608b652ed162cb6b26869b3999bb1d272971136` after
+the synthetic retailer reconnect checkpoint. Collector readiness and cached
+receipt access provide no live sign-in evidence.
+
+- The scheduled launcher validates process exit and receipt counts before
+  sending its persistent sync heartbeat. Signed report delivery and Companion
+  acknowledgment are logged separately. A failed acknowledgment can fail the
+  task without erasing a valid local collection result.
+- After a disconnect, check the exporter and configured broker separately.
+  Have the owner complete any retailer sign-in or consent in Chrome. Confirm
+  the exporter reports a clean idle result before another collection. A
+  request to start a broker gives no availability evidence. Only an authorized
+  operator can restore it. Check the next scheduled heartbeat and Companion
+  acknowledgment separately after that recovery.
+- The synthetic launcher and collector checks exercise telemetry, reconnect,
+  acknowledgment, interruption and checkpoint restart. Signed scheduled
+  checkpoints are scoped by destination and configured pairing account.
+  Initial use of that scope may replay receipts from the older cache. The
+  receiver upserts by retailer and receipt ID, so replay can occur without
+  duplicating stored receipt rows. This provides neither exactly-once delivery
+  nor full retailer-account or household isolation.
+- The next checkpoint is account isolation with clean-install evidence. Live
+  retailer access, supervised reconnect verification and a production switch
+  still require separate approval.

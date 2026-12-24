@@ -374,3 +374,37 @@ test("only a separate run after user resolution can resume the scheduled invocat
   assert.match(resolved.stdout, /"outcome":"complete","discovered":4,"accepted":4/);
   assert.equal(readFileSync(collector.transfers, "utf8").trim().split("\n").length, 4);
 });
+
+test("scheduled restart replays the acknowledged receipt without duplicate receiver storage", t => {
+  const collector = installedCollector(t);
+  const receiver = collector.transfers + ".receiver";
+  const account = { SHOPPING_SYNC_ACCOUNT: "a".repeat(32), SI_TEST_RECEIVER: receiver };
+  const stored = () => Object.keys(JSON.parse(readFileSync(receiver, "utf8"))).length;
+  const interrupted = collector.run(scheduled, { ...account, SI_FAIL_CHECKPOINT: "1" });
+  assert.equal(interrupted.status, 1, interrupted.stdout);
+  assert.match(interrupted.stdout, /"outcome":"partial","discovered":4,"accepted":2/);
+  assert.equal(stored(), 2);
+
+  const retry = collector.run(scheduled, account);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.match(retry.stdout, /Receipts requiring transfer: 3 of 4/);
+  assert.equal(stored(), 4);
+  assert.equal(readFileSync(collector.transfers, "utf8").split("\n").filter(Boolean).length, 5);
+
+  const repeat = collector.run(scheduled, account);
+  assert.equal(repeat.status, 0, repeat.stderr);
+  assert.match(repeat.stdout, /"outcome":"complete","discovered":4,"accepted":0,"unchanged":4/);
+
+  const other = collector.run(scheduled, { ...account, SHOPPING_SYNC_ACCOUNT: "b".repeat(32) });
+  assert.equal(other.status, 0, other.stderr);
+  assert.match(other.stdout, /Receipts requiring transfer: 4 of 4/);
+  assert.equal(stored(), 4);
+});
+
+test("a transient helper failure stops the run and a later invocation can recover", t => {
+  const collector = installedCollector(t);
+  stopped(collector, scheduled, { SI_STARTUP: "throw" }, "transient_error");
+  const later = collector.run(scheduled);
+  assert.equal(later.status, 0, later.stderr);
+  assert.match(later.stdout, /"outcome":"complete","discovered":4,"accepted":4/);
+});
