@@ -2,7 +2,7 @@ import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { PassThrough, Writable } from "node:stream";
-import { appendFileSync } from "node:fs";
+import fs, { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 const rows = ["2024-02-28", "2024-02-29", "2024-03-02", "2024-03-03"].map((orderDate, index) => ({
   orderDate,
   invoice: {
@@ -75,12 +75,26 @@ childProcess.spawn = () => {
   });
   return child;
 };
+if (process.env.SI_FAIL_CHECKPOINT) {
+  const rename = fs.renameSync;
+  let checkpoints = 0;
+  fs.renameSync = (source, target) => {
+    if (++checkpoints === 2) throw new Error("Synthetic interruption before checkpoint commit");
+    return rename(source, target);
+  };
+}
 syncBuiltinESMExports();
 globalThis.fetch = async (url, options) => {
   const { receipt } = JSON.parse(options.body);
   appendFileSync(process.env.SI_TEST_TRANSFERS, receipt.purchased + "\n");
   if (process.env.SI_FAIL_TRANSFER && receipt.purchased === "2024-03-02") {
     return new Response("{}", { status: 503 });
+  }
+  const receiver = process.env.SI_TEST_RECEIVER;
+  if (receiver) {
+    const stored = existsSync(receiver) ? JSON.parse(readFileSync(receiver, "utf8")) : {};
+    stored[JSON.stringify([receipt.retailer, receipt.receipt_id])] = receipt;
+    writeFileSync(receiver, JSON.stringify(stored));
   }
   return new Response("{}");
 };
