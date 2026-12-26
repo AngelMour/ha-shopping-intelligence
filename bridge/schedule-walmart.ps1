@@ -44,16 +44,6 @@ function Reveal([Security.SecureString]$s) {
 function Enter-SyncMutex($mutex) {
   try { return $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { return $true }
 }
-$mutex = New-Object System.Threading.Mutex($false, 'Local\ShoppingIntelligenceWalmartSync')
-if (!(Enter-SyncMutex $mutex)) { $mutex.Dispose(); exit 3 }
-$runId=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
-$runDir=Join-Path $dir 'runs'
-New-Item -ItemType Directory -Force -Path $runDir | Out-Null
-$log=Join-Path $runDir ($runId+'.log')
-$errLog=Join-Path $runDir ($runId+'.error.log')
-$launcherLog=Join-Path $runDir ($runId+'.launcher.log')
-$code=1
-$settings=$null
 function Note($message) {
   Add-Content -Path $launcherLog -Value ([DateTime]::UtcNow.ToString('o')+' '+$message)
 }
@@ -157,81 +147,137 @@ function Close-CollectorProcess($process) {
   }
 }
 
-$collectorProcess=$null
+function Test-RelayListening {
+  # An enumeration error must not look like a vacant port.
+  $network=[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+  return ($network.GetActiveTcpListeners().Port -contains 8924)
+}
 
-try {
-  Note 'Starting scheduled collection.'
-  $settings=Get-SignedReportSettings
-  $cfg = Import-Clixml $config
-  $env:SHOPPING_HA_URL=$cfg.Url
-  $env:SHOPPING_HA_TOKEN=Reveal $cfg.HA
-  $env:WALMART_INVOICE_MCP_TOKEN=Reveal $cfg.Walmart
-  Remove-Item Env:SHOPPING_SYNC_ACCOUNT -ErrorAction SilentlyContinue
-  if ($settings) { $env:SHOPPING_SYNC_ACCOUNT=$settings.accountKey }
-  if (Get-NetTCPConnection -LocalPort 8924 -State Listen -ErrorAction SilentlyContinue) { throw 'Relay port already occupied' }
-  $node=(Get-Content (Join-Path $dir 'node-path.txt') -Raw).Trim()
-  if (!(Test-Path $script)) { throw 'Collection script missing' }
-  $collectorProcess=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --collect --changed') -RedirectStandardOutput $log -RedirectStandardError $errLog -WindowStyle Hidden -PassThru
-  # Acquire and retain the process handle before polling or waiting.
-  $processHandle=$collectorProcess.Handle
-  $deadline=[DateTime]::UtcNow.AddSeconds(30)
-  $ready=$false
-  while (!$collectorProcess.HasExited -and [DateTime]::UtcNow -lt $deadline) {
-    $listener=Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8924 -State Listen -ErrorAction SilentlyContinue
-    if ($listener) {
-      foreach ($l in $listener) {
-        $owner=Get-CimInstance Win32_Process -Filter "ProcessId = $($l.OwningProcess)"
-        if ($owner.Name -eq 'node.exe' -and $owner.CommandLine -match 'walmart-invoice-mcp') {
+function Assert-RelayPortFree([switch]$WaitForShutdown) {
+  try {
+    for ($attempt=0; $attempt -le 10; $attempt++) {
+      if (!(Test-RelayListening)) { return }
+      if (!$WaitForShutdown -or $attempt -eq 10) { break }
+      Start-Sleep -Milliseconds 200
+    }
+    throw 'Relay still listening'
+  } catch {
+    Note 'Cannot confirm port 8924 is free. Have the operator verify the listener owner and close only a confirmed stale exporter relay. Leave unknown processes alone.'
+    throw
+  }
+}
+
+function Invoke-SyncAttempt {
+  $runId=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
+  $runDir=Join-Path $dir 'runs'
+  New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+  $log=Join-Path $runDir ($runId+'.log')
+  $errLog=Join-Path $runDir ($runId+'.error.log')
+  $launcherLog=Join-Path $runDir ($runId+'.launcher.log')
+  $code=1
+  $settings=$null
+  $collectorProcess=$null
+
+  try {
+    Note 'Starting scheduled collection.'
+    $settings=Get-SignedReportSettings
+    $cfg = Import-Clixml $config
+    $env:SHOPPING_HA_URL=$cfg.Url
+    $env:SHOPPING_HA_TOKEN=Reveal $cfg.HA
+    $env:WALMART_INVOICE_MCP_TOKEN=Reveal $cfg.Walmart
+    Remove-Item Env:SHOPPING_SYNC_ACCOUNT -ErrorAction SilentlyContinue
+    if ($settings) { $env:SHOPPING_SYNC_ACCOUNT=$settings.accountKey }
+    Assert-RelayPortFree
+    $node=(Get-Content (Join-Path $dir 'node-path.txt') -Raw).Trim()
+    if (!(Test-Path $script)) { throw 'Collection script missing' }
+    $collectorProcess=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --collect --changed') -RedirectStandardOutput $log -RedirectStandardError $errLog -WindowStyle Hidden -PassThru
+    # Acquire and retain the process handle before polling or waiting.
+    $processHandle=$collectorProcess.Handle
+    $deadline=[DateTime]::UtcNow.AddSeconds(30)
+    $ready=$false
+    while (!$collectorProcess.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+      $listener=Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8924 -State Listen -ErrorAction SilentlyContinue
+      if ($listener) {
+        foreach ($l in $listener) {
+          $owner=Get-CimInstance Win32_Process -Filter "ProcessId = $($l.OwningProcess)"
+          # Only wake Chrome for this collector's cmd.exe -> Node relay.
+          if ($owner.Name -ne 'node.exe' -or $owner.CommandLine -notmatch 'walmart-invoice-mcp') {
+            throw 'Unknown relay owner'
+          }
+          $helper=Get-CimInstance Win32_Process -Filter "ProcessId = $($owner.ParentProcessId)"
+          if ($helper.Name -ne 'cmd.exe' -or $helper.ParentProcessId -ne $collectorProcess.Id) {
+            throw 'Unrelated relay owner'
+          }
           $ready=$true
-          break
         }
       }
+      if ($ready) { break }
+      Start-Sleep -Milliseconds 500
+      $collectorProcess.Refresh()
     }
-    if ($ready) { break }
-    Start-Sleep -Milliseconds 500
-    $collectorProcess.Refresh()
-  }
-  if ($ready -and !$collectorProcess.HasExited) {
-    Note 'Local Walmart relay verified; opening extension dashboard.'
-    try {
-      Start-Process 'chrome.exe' -ArgumentList 'chrome-extension://bndkihecbbkoligeekekdgommmdllfpe/dashboard.html' -ErrorAction Stop
-    } catch { Note 'Chrome wake-up launch failed; checking existing connection.' }
-  } else { Note 'Relay readiness not verified; no automatic Chrome launch.' }
-  $collectorProcess.WaitForExit()
-  $actualExitCode=$collectorProcess.ExitCode
-  if ($null -eq $actualExitCode) {
-    Note 'Node exit code unavailable; refusing to report success.'
-    $code=1
-  } else {
-    $code=[int]$actualExitCode
-  }
-  Note ("Node exit code: "+$code)
-} catch {
-  Note 'Launcher failed before completion (check relay port, script and Windows permissions).'
-  $code=1
-} finally {
-  try {
-    Close-CollectorProcess $collectorProcess
+    if ($ready -and !$collectorProcess.HasExited) {
+      Note 'Local Walmart relay verified; opening extension dashboard.'
+      try {
+        Start-Process 'chrome.exe' -ArgumentList 'chrome-extension://bndkihecbbkoligeekekdgommmdllfpe/dashboard.html' -ErrorAction Stop
+      } catch { Note 'Chrome wake-up launch failed; checking existing connection.' }
+    } else { Note 'Relay readiness not verified; no automatic Chrome launch.' }
+    # Leave time for cleanup and reporting inside the existing 30-minute task limit.
+    if (!$collectorProcess.WaitForExit(28 * 60 * 1000)) {
+      Note 'Collector timed out. Verify the exporter is idle and inspect its last job before another collection.'
+      throw 'Collector timed out'
+    }
+    $collectorProcess.WaitForExit() # Flush redirected output after confirmed exit.
+    $actualExitCode=$collectorProcess.ExitCode
+    if ($null -eq $actualExitCode) {
+      Note 'Node exit code unavailable; refusing to report success.'
+      $code=1
+    } else {
+      $code=[int]$actualExitCode
+    }
+    Note ("Node exit code: "+$code)
   } catch {
-    Note 'Collector process cleanup could not be confirmed.'
+    Note 'Launcher failed before completion (check relay port, script and Windows permissions).'
     $code=1
-  }
-  $code=Complete-SyncAttempt $code $settings
-  try {
-    $summary=Join-Path $dir 'last-sync.log'
-    Set-Content -Path $summary -Value ('Run ID: '+$runId)
-    if (Test-Path $log) { Get-Content $log | Add-Content $summary }
-    if (Test-Path $errLog) {
-      Copy-Item $errLog (Join-Path $dir 'last-sync-error.log') -Force
-      if ($code -ne 0) { Get-Content $errLog -Tail 20 | Add-Content $summary }
-    }
-    Get-Content $launcherLog | Add-Content $summary
-    Note ('Final task exit code: '+$code)
-    Add-Content $summary -Value ('Final task exit code: '+$code)
   } finally {
-    Remove-Item Env:SHOPPING_HA_TOKEN,Env:WALMART_INVOICE_MCP_TOKEN,Env:SHOPPING_HA_URL,Env:SHOPPING_SYNC_ACCOUNT -ErrorAction SilentlyContinue
-    $mutex.ReleaseMutex()
+    try {
+      Close-CollectorProcess $collectorProcess
+    } catch {
+      $code=1
+      Note 'Collector exit unconfirmed. Have the operator verify the collector has stopped before retrying.'
+    }
+    if ($collectorProcess) {
+      # Parent exit alone cannot establish that the separate relay stopped listening.
+      try { Assert-RelayPortFree -WaitForShutdown } catch { $code=1 }
+    }
+  }
+
+  $code=Complete-SyncAttempt $code $settings
+  $summary=Join-Path $dir 'last-sync.log'
+  Set-Content -Path $summary -Value ('Run ID: '+$runId)
+  if (Test-Path $log) { Get-Content $log | Add-Content $summary }
+  if (Test-Path $errLog) {
+    Copy-Item $errLog (Join-Path $dir 'last-sync-error.log') -Force
+    if ($code -ne 0) { Get-Content $errLog -Tail 20 | Add-Content $summary }
+  }
+  Get-Content $launcherLog | Add-Content $summary
+  Note ('Final task exit code: '+$code)
+  Add-Content $summary -Value ('Final task exit code: '+$code)
+  return $code
+}
+
+function Invoke-ScheduledSync($mutex) {
+  try {
+    if (!(Enter-SyncMutex $mutex)) { return 3 }
+    try {
+      return Invoke-SyncAttempt
+    } finally {
+      Remove-Item Env:SHOPPING_HA_TOKEN,Env:WALMART_INVOICE_MCP_TOKEN,Env:SHOPPING_HA_URL,Env:SHOPPING_SYNC_ACCOUNT -ErrorAction SilentlyContinue
+      $mutex.ReleaseMutex()
+    }
+  } finally {
     $mutex.Dispose()
   }
 }
-exit $code
+
+$mutex = New-Object System.Threading.Mutex($false, 'Local\ShoppingIntelligenceWalmartSync')
+exit (Invoke-ScheduledSync $mutex)

@@ -4,7 +4,8 @@ $source=Join-Path $PSScriptRoot 'schedule-walmart.ps1'
 $tokens=$null; $errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in @('Read-SyncReport','Get-SignedReportSettings','Send-SignedSyncReport','Send-SyncHeartbeat','Complete-SyncAttempt','Enter-SyncMutex','Close-CollectorProcess')) {
+foreach ($name in @('Read-SyncReport','Get-SignedReportSettings','Send-SignedSyncReport','Send-SyncHeartbeat','Complete-SyncAttempt','Enter-SyncMutex','Close-CollectorProcess',
+                    'Invoke-ScheduledSync','Invoke-SyncAttempt','Assert-RelayPortFree')) {
   $fn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   if (!$fn) { throw "Missing launcher function $name" }
   Invoke-Expression $fn.Extent.Text
@@ -95,22 +96,123 @@ sys.exit(int(os.environ.get("SI_TEST_EXIT","0")))
   CompleteCase 0 4 ok complete
   $env:SI_TEST_EXIT='0'
   CompleteCase 0 0 ok complete
-  $fakeMutex=[pscustomobject]@{Busy=$true}
-  $fakeMutex | Add-Member ScriptMethod WaitOne {
-    param($timeout)
-    if ($timeout -ne 0) { throw 'Overlap check must not wait' }
-    return !$this.Busy
-  }
-  if (Enter-SyncMutex $fakeMutex) { throw 'Overlap was permitted' }
-  $fakeMutex.Busy=$false
-  if (!(Enter-SyncMutex $fakeMutex)) { throw 'Restart was blocked' }
 
-  $fakeProcess=[pscustomobject]@{HasExited=$false;Killed=$false;Disposed=$false}
-  $fakeProcess | Add-Member ScriptMethod Kill { $this.Killed=$true }
-  $fakeProcess | Add-Member ScriptMethod WaitForExit { param($timeout) return $this.Killed -and $timeout -gt 0 }
-  $fakeProcess | Add-Member ScriptMethod Dispose { $this.Disposed=$true }
-  Close-CollectorProcess $fakeProcess
-  if (!$fakeProcess.Killed -or !$fakeProcess.Disposed) { throw 'Interrupted collector cleanup was incomplete' }
+  # Run the actual launcher, including its catch/finally and summary, against
+  # synthetic process, port, mutex and credential boundaries.
+  $script=Join-Path $root 'collector.mjs'
+  Set-Content $script 'fixture'
+  Set-Content (Join-Path $dir 'node-path.txt') 'fixture-node'
+  function Import-Clixml { return @{Url='https://fixture.invalid';HA='fixture';Walmart='fixture'} }
+  function Reveal($value) { return $value }
+  function Note($message) {
+    if ($scenario -eq 'logFailure' -and $message -like 'Collection outcome:*') { throw 'Synthetic log failure' }
+    Add-Content $launcherLog $message
+  }
+  function Test-RelayListening {
+    if ($scenario -eq 'preflightFailure' -or ($scenario -eq 'probeFailure' -and $state.started)) {
+      throw 'Synthetic port query failure'
+    }
+    return $relay.listening
+  }
+  function Start-Sleep($Milliseconds) {
+    $state.sleeps++
+    if ($scenario -eq 'draining') { $relay.listening=$false }
+  }
+  function Get-NetTCPConnection { return @{OwningProcess=303} }
+  function Get-CimInstance($ClassName,$Filter) {
+    if ($scenario -eq 'unknown') { return }
+    if ($Filter -eq 'ProcessId = 303') {
+      return @{Name='node.exe';CommandLine='walmart-invoice-mcp';ParentProcessId=202}
+    }
+    if ($Filter -eq 'ProcessId = 202') {
+      $parent=if ($scenario -eq 'unrelated') { 404 } else { 101 }
+      return @{Name='cmd.exe';ParentProcessId=$parent}
+    }
+    throw 'Unexpected process query'
+  }
+  function Start-Process($FilePath,$ArgumentList,$RedirectStandardOutput,$RedirectStandardError,$WindowStyle,[switch]$PassThru) {
+    if ($FilePath -eq 'chrome.exe') { $state.wakes++; return }
+    $state.started++
+    if ($FilePath -ne 'fixture-node' -or $ArgumentList -ne ('"'+$script+'" --collect --changed') -or
+        $env:SHOPPING_SYNC_ACCOUNT -ne ('a'*32)) { throw 'Unexpected collector invocation' }
+    $relay.listening=$true
+    Set-Content $RedirectStandardOutput 'SI_SYNC_REPORT {"outcome":"complete","discovered":1,"accepted":0,"unchanged":1,"failed":0}'
+    return $parentProcess
+  }
+  function LauncherCase($scenario,$expected,$started,$wakes,$killed) {
+    $state=@{started=0;wakes=0;sleeps=0}
+    $lock=[pscustomobject]@{Busy=($scenario -eq 'busy');Released=$false;Disposed=$false}
+    $lock | Add-Member ScriptMethod WaitOne { param($timeout) return $timeout -eq 0 -and !$this.Busy }
+    $lock | Add-Member ScriptMethod ReleaseMutex { $this.Released=$true }
+    $lock | Add-Member ScriptMethod Dispose { $this.Disposed=$true }
+    $parentProcess=[pscustomobject]@{Id=101;Handle=1;HasExited=$false;ExitCode=0;Killed=$false;Disposed=$false}
+    $parentProcess | Add-Member ScriptMethod Kill { $this.Killed=$true }
+    $parentProcess | Add-Member ScriptMethod Dispose { $this.Disposed=$true }
+    $parentProcess | Add-Member ScriptMethod WaitForExit {
+      param($timeout)
+      if ($this.Killed) { return $timeout -eq 5000 -and $scenario -ne 'killTimeout' }
+      if ($this.HasExited) { return }
+      if ($timeout -ne (28 * 60 * 1000)) { throw 'Expected bounded collector wait' }
+      if ($scenario -in @('interrupted','killTimeout')) { return $false }
+      $this.HasExited=$true
+      if ($scenario -eq 'missingExit') { $this.ExitCode=$null }
+      if ($scenario -notin @('retained','draining')) { $relay.listening=$false }
+      return $true
+    }
+    $script:observedHeartbeat=$null
+    $observed=Join-Path $lab 'observed.json'
+    Remove-Item $observed -ErrorAction SilentlyContinue
+    try { $result=Invoke-ScheduledSync $lock } catch {
+      if ($scenario -ne 'logFailure' -or $_.Exception.Message -ne 'Synthetic log failure') { throw }
+      $result='threw'
+    }
+    if (!$lock.Disposed -or $lock.Released -eq $lock.Busy -or $env:SHOPPING_HA_TOKEN -or
+        $env:WALMART_INVOICE_MCP_TOKEN -or $env:SHOPPING_HA_URL -or $env:SHOPPING_SYNC_ACCOUNT) {
+      throw "Leaked launcher state in $scenario"
+    }
+    if ($result -ne $expected -or $state.started -ne $started -or $state.wakes -ne $wakes -or
+        $parentProcess.Killed -ne $killed -or $parentProcess.Disposed -ne [bool]$started) {
+      throw "Unexpected lifecycle in $scenario (result $result, starts $($state.started), wakes $($state.wakes))"
+    }
+    if ($scenario -in @('busy','logFailure')) {
+      if ($script:observedHeartbeat -or (Test-Path $observed)) { throw "Unexpected report in $scenario" }
+      return
+    }
+    $summary=Get-Content (Join-Path $dir 'last-sync.log') -Raw
+    $report=Get-Content $observed -Raw | ConvertFrom-Json
+    if ($expected -eq 0) {
+      if ($script:observedHeartbeat -ne 'ok' -or $report.outcome -ne 'complete' -or
+          $summary -notmatch 'acknowledged by Companion') { throw "Missing recovery evidence in $scenario" }
+    } elseif ($script:observedHeartbeat -ne 'failed' -or $report.outcome -ne 'transient_error') {
+      throw "Incorrect failure evidence in $scenario"
+    }
+    if (($relay.listening -or $scenario -in @('probeFailure','preflightFailure')) -and $summary -notmatch 'verify the listener owner') {
+      throw "Missing supervised cleanup guidance in $scenario"
+    }
+    if ($relay.listening -and $started -and $state.sleeps -ne 10) { throw 'Relay cleanup wait was not bounded' }
+    if ($scenario -eq 'killTimeout' -and $summary -notmatch 'Collector exit unconfirmed') { throw 'Missing parent warning' }
+  }
+  $relay=@{listening=$false}
+  LauncherCase busy 3 0 0 $false
+  LauncherCase preflightFailure 1 0 0 $false
+  LauncherCase interrupted 1 1 1 $true
+  LauncherCase occupied 1 0 0 $false
+  # Only external cleanup frees the surviving listener for a later invocation.
+  $relay.listening=$false
+  LauncherCase recovered 0 1 1 $false
+  foreach ($ownerCase in @('unrelated','unknown')) {
+    LauncherCase $ownerCase 1 1 0 $true
+    if (!$relay.listening) { throw 'Foreign listener was disturbed' }
+    $relay.listening=$false
+  }
+  LauncherCase killTimeout 1 1 1 $true
+  $relay.listening=$false
+  LauncherCase retained 1 1 1 $false
+  $relay.listening=$false
+  LauncherCase probeFailure 1 1 1 $false
+  LauncherCase missingExit 1 1 1 $false
+  LauncherCase logFailure threw 1 1 $false
+  LauncherCase draining 0 1 1 $false
   $global:LASTEXITCODE=0
   Write-Output 'Synthetic scheduled reporting tests passed.'
 } finally {

@@ -59,3 +59,39 @@ receipt access provide no live sign-in evidence.
 - The next checkpoint is account isolation with clean-install evidence. Live
   retailer access, supervised reconnect verification and a production switch
   still require separate approval.
+
+## Progress — 2026-12-25
+
+Issue #32, draft #33, base `6608b652ed162cb6b26869b3999bb1d272971136`.
+This synthetic follow-up addresses the interrupted launcher review on
+`61b933da58a817e7180a5f3640543cfa282be403`.
+
+- `bridge/test-signed-sync.ps1` exercises the orchestration in
+  `bridge/schedule-walmart.ps1` with fake processes, listener, mutex and
+  transport. A simulated timeout leaves a listener that blocks the next
+  invocation. External cleanup permits a later heartbeat and signed
+  acknowledgment. An unknown owner, failed port query, unconfirmed parent
+  exit or retained listener cannot produce a successful sync. A logging
+  failure during finalization still releases the mutex and clears the
+  collector environment.
+- The daily 7 PM task, 30-minute task limit, opt-in and manual Windows path
+  remain in place. The launcher allows up to 28 minutes after readiness
+  polling for collection, then reserves time for cleanup and reporting.
+  It waits up to five seconds for the launched parent after termination
+  and polls for listener shutdown for up to two seconds. A free port is
+  evidence about the listener only. It cannot prove every descendant exited.
+- If cleanup is uncertain, have an authorized operator check the collector,
+  identify the owner of TCP port 8924 and close only a confirmed stale
+  exporter relay. Leave unknown processes alone. Verify a clean idle exporter
+  job before resuming. Keep collection stopped if clean recovery is unavailable.
+  Check the next scheduled heartbeat and, when enabled, Companion acknowledgment
+  separately. Retailer prompts still require manual resolution.
+- Local Windows checks passed for signed reporting, all 64 readiness cases
+  (`bridge/test-collector-preflight.ps1`), synthetic setup
+  (`bridge/test-collector-setup.ps1`) and all 20 collector tests
+  (`bridge/test-walmart-history-scope.mjs`). Both this branch and the base
+  had six SQLite fixture cleanup errors in 76 repository tests and two
+  POSIX file mode failures in 45 Companion tests on Windows.
+- Next, obtain independent QA on the updated draft. Full account and
+  household isolation, clean installation and separately approved live
+  authorization and recovery checks remain open.
