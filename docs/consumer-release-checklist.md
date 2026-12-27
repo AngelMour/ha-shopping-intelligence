@@ -95,3 +95,19 @@ This synthetic follow-up addresses the interrupted launcher review on
 - Next, obtain independent QA on the updated draft. Full account and
   household isolation, clean installation and separately approved live
   authorization and recovery checks remain open.
+
+### Scheduled collector cleanup hold
+
+The launcher creates `collector-cleanup.hold` in
+`%LOCALAPPDATA%\ShoppingIntelligence` before starting the collector and
+clears it only after confirming the collector process exited. A failed launch
+or interrupted launcher can leave the hold in place. The next invocation
+checks it before inspecting TCP 8924 or starting a collector. A vacant port
+alone cannot clear it.
+
+When the scheduled task is idle, have an authorized operator verify that the
+previous collector and its helper or relay have stopped and that the exporter
+has a clean idle job. Then remove only `collector-cleanup.hold`. Leave the file
+in place when those checks are inconclusive. Check the result and, if enabled,
+the Companion acknowledgment on the next scheduled invocation. The launcher
+continues to check TCP 8924 independently of the hold.

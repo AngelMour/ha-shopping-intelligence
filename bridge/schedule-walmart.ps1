@@ -177,6 +177,7 @@ function Invoke-SyncAttempt {
   $code=1
   $settings=$null
   $collectorProcess=$null
+  $cleanupHold=Join-Path $dir 'collector-cleanup.hold'
 
   try {
     Note 'Starting scheduled collection.'
@@ -187,9 +188,15 @@ function Invoke-SyncAttempt {
     $env:WALMART_INVOICE_MCP_TOKEN=Reveal $cfg.Walmart
     Remove-Item Env:SHOPPING_SYNC_ACCOUNT -ErrorAction SilentlyContinue
     if ($settings) { $env:SHOPPING_SYNC_ACCOUNT=$settings.accountKey }
+    if (Test-Path -LiteralPath $cleanupHold) {
+      Note 'Collector cleanup hold is active. Have the operator verify the previous collector and its relay have stopped, then remove collector-cleanup.hold before retrying.'
+      throw 'Previous collector exit unconfirmed'
+    }
     Assert-RelayPortFree
     $node=(Get-Content (Join-Path $dir 'node-path.txt') -Raw).Trim()
     if (!(Test-Path $script)) { throw 'Collection script missing' }
+    # Arm before launch so abrupt task termination cannot leave an untracked attempt.
+    New-Item -ItemType File -Path $cleanupHold -ErrorAction Stop | Out-Null
     $collectorProcess=Start-Process -FilePath $node -ArgumentList ('"' + $script + '" --collect --changed') -RedirectStandardOutput $log -RedirectStandardError $errLog -WindowStyle Hidden -PassThru
     # Acquire and retain the process handle before polling or waiting.
     $processHandle=$collectorProcess.Handle
@@ -240,10 +247,13 @@ function Invoke-SyncAttempt {
     $code=1
   } finally {
     try {
-      Close-CollectorProcess $collectorProcess
+      if ($collectorProcess) {
+        Close-CollectorProcess $collectorProcess
+        Remove-Item -LiteralPath $cleanupHold -ErrorAction Stop
+      }
     } catch {
       $code=1
-      Note 'Collector exit unconfirmed. Have the operator verify the collector has stopped before retrying.'
+      Note 'Collector exit unconfirmed or cleanup hold could not be cleared. Have the operator verify the collector and its relay have stopped before clearing the hold.'
     }
     if ($collectorProcess) {
       # Parent exit alone cannot establish that the separate relay stopped listening.

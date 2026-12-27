@@ -109,6 +109,7 @@ sys.exit(int(os.environ.get("SI_TEST_EXIT","0")))
     Add-Content $launcherLog $message
   }
   function Test-RelayListening {
+    $state.probes++
     if ($scenario -eq 'preflightFailure' -or ($scenario -eq 'probeFailure' -and $state.started)) {
       throw 'Synthetic port query failure'
     }
@@ -133,6 +134,7 @@ sys.exit(int(os.environ.get("SI_TEST_EXIT","0")))
   function Start-Process($FilePath,$ArgumentList,$RedirectStandardOutput,$RedirectStandardError,$WindowStyle,[switch]$PassThru) {
     if ($FilePath -eq 'chrome.exe') { $state.wakes++; return }
     $state.started++
+    if (!(Test-Path -LiteralPath $cleanupHoldPath -PathType Leaf)) { throw 'Collector launched without a cleanup hold' }
     if ($FilePath -ne 'fixture-node' -or $ArgumentList -ne ('"'+$script+'" --collect --changed') -or
         $env:SHOPPING_SYNC_ACCOUNT -ne ('a'*32)) { throw 'Unexpected collector invocation' }
     $relay.listening=$true
@@ -140,13 +142,16 @@ sys.exit(int(os.environ.get("SI_TEST_EXIT","0")))
     return $parentProcess
   }
   function LauncherCase($scenario,$expected,$started,$wakes,$killed) {
-    $state=@{started=0;wakes=0;sleeps=0}
+    $state=@{started=0;wakes=0;sleeps=0;probes=0}
     $lock=[pscustomobject]@{Busy=($scenario -eq 'busy');Released=$false;Disposed=$false}
     $lock | Add-Member ScriptMethod WaitOne { param($timeout) return $timeout -eq 0 -and !$this.Busy }
     $lock | Add-Member ScriptMethod ReleaseMutex { $this.Released=$true }
     $lock | Add-Member ScriptMethod Dispose { $this.Disposed=$true }
     $parentProcess=[pscustomobject]@{Id=101;Handle=1;HasExited=$false;ExitCode=0;Killed=$false;Disposed=$false}
-    $parentProcess | Add-Member ScriptMethod Kill { $this.Killed=$true }
+    $parentProcess | Add-Member ScriptMethod Kill {
+      $this.Killed=$true
+      if ($scenario -eq 'killTimeout') { $relay.listening=$false }
+    }
     $parentProcess | Add-Member ScriptMethod Dispose { $this.Disposed=$true }
     $parentProcess | Add-Member ScriptMethod WaitForExit {
       param($timeout)
@@ -190,9 +195,14 @@ sys.exit(int(os.environ.get("SI_TEST_EXIT","0")))
       throw "Missing supervised cleanup guidance in $scenario"
     }
     if ($relay.listening -and $started -and $state.sleeps -ne 10) { throw 'Relay cleanup wait was not bounded' }
-    if ($scenario -eq 'killTimeout' -and $summary -notmatch 'Collector exit unconfirmed') { throw 'Missing parent warning' }
+    if ($scenario -eq 'killTimeout' -and ($summary -notmatch 'Collector exit unconfirmed' -or $relay.listening -or
+        !(Test-Path -LiteralPath $cleanupHoldPath))) { throw 'Unconfirmed parent exit did not retain the hold on a vacant port' }
+    if ($scenario -eq 'held' -and ($state.probes -ne 0 -or $summary -notmatch 'cleanup hold is active' -or
+        !(Test-Path -LiteralPath $cleanupHoldPath))) { throw 'Held restart did not stop before port preflight' }
+    if ($expected -eq 0 -and (Test-Path -LiteralPath $cleanupHoldPath)) { throw 'Confirmed exit did not clear the hold' }
   }
   $relay=@{listening=$false}
+  $cleanupHoldPath=Join-Path $dir 'collector-cleanup.hold'
   LauncherCase busy 3 0 0 $false
   LauncherCase preflightFailure 1 0 0 $false
   LauncherCase interrupted 1 1 1 $true
@@ -206,7 +216,10 @@ sys.exit(int(os.environ.get("SI_TEST_EXIT","0")))
     $relay.listening=$false
   }
   LauncherCase killTimeout 1 1 1 $true
-  $relay.listening=$false
+  LauncherCase held 1 0 0 $false
+  # Simulate an operator independently verifying the prior process and relay exited.
+  Remove-Item -LiteralPath $cleanupHoldPath
+  LauncherCase recovered 0 1 1 $false
   LauncherCase retained 1 1 1 $false
   $relay.listening=$false
   LauncherCase probeFailure 1 1 1 $false
