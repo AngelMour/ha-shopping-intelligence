@@ -72,10 +72,13 @@ const digest=x=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
 function cache(){
  const dir=join(process.env.LOCALAPPDATA,"ShoppingIntelligence");
  mkdirSync(dir,{recursive:true});
- const file=join(dir,"receipt-checkpoints.json");
+ const account=collect ? process.env.SHOPPING_SYNC_ACCOUNT : undefined;
+ if(account && !/^[0-9a-f]{32}$/.test(account))throw new Error("Invalid scheduled checkpoint account.");
+ const scope=account ? digest([endpoint.href,account]) : digest(endpoint.href);
+ const file=join(dir,account ? "receipt-checkpoints-"+scope+".json" : "receipt-checkpoints.json");
  let entries={};
- try{const obj=JSON.parse(readFileSync(file,"utf8"));if(obj.version===1&&obj.endpoint===digest(endpoint.href)&&obj.entries&&typeof obj.entries==="object")entries=obj.entries;}catch(e){if(e.code!=="ENOENT")console.log("Checkpoint unreadable; full resync required.");}
- return {entries,save(){writeFileSync(file+".tmp",JSON.stringify({version:1,endpoint:digest(endpoint.href),entries}));renameSync(file+".tmp",file);}};
+ try{const obj=JSON.parse(readFileSync(file,"utf8"));if(obj.version===1&&obj.endpoint===scope&&obj.entries&&typeof obj.entries==="object")entries=obj.entries;}catch(e){if(e.code!=="ENOENT")console.log("Checkpoint unreadable; full resync required.");}
+ return {entries,save(){writeFileSync(file+".tmp",JSON.stringify({version:1,endpoint:scope,entries}));renameSync(file+".tmp",file);}};
 }
 const pending = new Map();
 let child, rl, stopped;
@@ -99,7 +102,7 @@ function startHelper() {
   if (!process.env.WALMART_INVOICE_MCP_TOKEN?.trim()) throw failure("reconnect_required", true);
   try {
     child = spawn("cmd.exe", ["/d", "/c", "walmart-invoice-mcp.cmd --port 8924"], {
-      env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^SHOPPING_HA_/i.test(k))),
+      env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^SHOPPING_(?:HA_|SYNC_ACCOUNT$)/i.test(k))),
       stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
     });
   } catch {
