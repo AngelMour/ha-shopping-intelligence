@@ -96,14 +96,18 @@ This synthetic follow-up addresses the interrupted launcher review on
   household isolation, clean installation and separately approved live
   authorization and recovery checks remain open.
 
+## Progress — 2026-12-27
+
 ### Scheduled collector cleanup hold
 
 The launcher creates `collector-cleanup.hold` in
 `%LOCALAPPDATA%\ShoppingIntelligence` before starting the collector and
-clears it only after confirming the collector process exited. A failed launch
-or interrupted launcher can leave the hold in place. The next invocation
-checks it before inspecting TCP 8924 or starting a collector. A vacant port
-alone cannot clear it.
+clears it only after confirming collector exit and verifying that TCP 8924
+is free within the shutdown window. Once armed, the hold survives a failed
+launch, interruption, unconfirmed exit, retained listener or failed query.
+Subsequent invocations check the file before probing the port or starting
+the collector. A later vacant port or an acknowledged failure report cannot
+clear it. The port check alone cannot prove that every descendant exited.
 
 When the scheduled task is idle, have an authorized operator verify that the
 previous collector and its helper or relay have stopped and that the exporter
@@ -111,3 +115,18 @@ has a clean idle job. Then remove only `collector-cleanup.hold`. Leave the file
 in place when those checks are inconclusive. Check the result and, if enabled,
 the Companion acknowledgment on the next scheduled invocation. The launcher
 continues to check TCP 8924 independently of the hold.
+
+For #32 / draft #33 on base `6608b652ed162cb6b26869b3999bb1d272971136`,
+the new synthetic check reproduced premature removal on `18a1ada`.
+`bridge/test-signed-sync.ps1` now checks that `bridge/schedule-walmart.ps1`
+keeps the hold throughout relay shutdown. After a termination timeout,
+retained listener or failed shutdown query, two attempts with a vacant port
+each report failure with zero receipt counts and no collector or browser
+launch. A separate invocation succeeds after simulated operator clearance.
+Normal shutdown and a briefly draining relay clear the hold automatically.
+
+Local Windows verification passed the launcher, 64 readiness cases, setup
+and 20 Node tests. The branch and unchanged main both had six SQLite cleanup
+errors in 76 repository tests and two file mode failures in 45 Companion tests.
+Next is independent QA of the revised draft. Clean installation, full account
+and household isolation and separately approved live recovery remain open.

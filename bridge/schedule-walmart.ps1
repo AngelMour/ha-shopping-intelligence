@@ -189,8 +189,8 @@ function Invoke-SyncAttempt {
     Remove-Item Env:SHOPPING_SYNC_ACCOUNT -ErrorAction SilentlyContinue
     if ($settings) { $env:SHOPPING_SYNC_ACCOUNT=$settings.accountKey }
     if (Test-Path -LiteralPath $cleanupHold) {
-      Note 'Collector cleanup hold is active. Have the operator verify the previous collector and its relay have stopped, then remove collector-cleanup.hold before retrying.'
-      throw 'Previous collector exit unconfirmed'
+      Note 'Collector cleanup hold is active. When the task is idle, have the operator verify the collector and relay have stopped and the exporter is clean and idle before removing collector-cleanup.hold.'
+      throw 'Previous cleanup unconfirmed'
     }
     Assert-RelayPortFree
     $node=(Get-Content (Join-Path $dir 'node-path.txt') -Raw).Trim()
@@ -246,18 +246,19 @@ function Invoke-SyncAttempt {
     Note 'Launcher failed before completion (check relay port, script and Windows permissions).'
     $code=1
   } finally {
-    try {
-      if ($collectorProcess) {
-        Close-CollectorProcess $collectorProcess
-        Remove-Item -LiteralPath $cleanupHold -ErrorAction Stop
-      }
-    } catch {
-      $code=1
-      Note 'Collector exit unconfirmed or cleanup hold could not be cleared. Have the operator verify the collector and its relay have stopped before clearing the hold.'
-    }
     if ($collectorProcess) {
-      # Parent exit alone cannot establish that the separate relay stopped listening.
-      try { Assert-RelayPortFree -WaitForShutdown } catch { $code=1 }
+      try {
+        $cleanupFailure='Collector exit unconfirmed.'
+        Close-CollectorProcess $collectorProcess
+        # Keep the hold throughout shutdown. A later vacant port cannot clear it.
+        $cleanupFailure='Relay shutdown unconfirmed.'
+        Assert-RelayPortFree -WaitForShutdown
+        $cleanupFailure='Cleanup hold removal failed.'
+        Remove-Item -LiteralPath $cleanupHold -ErrorAction Stop
+      } catch {
+        $code=1
+        Note "$cleanupFailure Leave the hold in place until an operator verifies the collector and relay have stopped and the exporter is clean and idle."
+      }
     }
   }
 

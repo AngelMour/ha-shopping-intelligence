@@ -110,6 +110,9 @@ sys.exit(int(os.environ.get("SI_TEST_EXIT","0")))
   }
   function Test-RelayListening {
     $state.probes++
+    if ($state.started -and !(Test-Path -LiteralPath $cleanupHoldPath -PathType Leaf)) {
+      $state.unarmedProbe=$true
+    }
     if ($scenario -eq 'preflightFailure' -or ($scenario -eq 'probeFailure' -and $state.started)) {
       throw 'Synthetic port query failure'
     }
@@ -142,7 +145,7 @@ sys.exit(int(os.environ.get("SI_TEST_EXIT","0")))
     return $parentProcess
   }
   function LauncherCase($scenario,$expected,$started,$wakes,$killed) {
-    $state=@{started=0;wakes=0;sleeps=0;probes=0}
+    $state=@{started=0;wakes=0;sleeps=0;probes=0;unarmedProbe=$false}
     $lock=[pscustomobject]@{Busy=($scenario -eq 'busy');Released=$false;Disposed=$false}
     $lock | Add-Member ScriptMethod WaitOne { param($timeout) return $timeout -eq 0 -and !$this.Busy }
     $lock | Add-Member ScriptMethod ReleaseMutex { $this.Released=$true }
@@ -183,6 +186,7 @@ sys.exit(int(os.environ.get("SI_TEST_EXIT","0")))
       if ($script:observedHeartbeat -or (Test-Path $observed)) { throw "Unexpected report in $scenario" }
       return
     }
+    if ($state.unarmedProbe) { throw "Hold cleared before relay shutdown verification in $scenario" }
     $summary=Get-Content (Join-Path $dir 'last-sync.log') -Raw
     $report=Get-Content $observed -Raw | ConvertFrom-Json
     if ($expected -eq 0) {
@@ -197,32 +201,46 @@ sys.exit(int(os.environ.get("SI_TEST_EXIT","0")))
     if ($relay.listening -and $started -and $state.sleeps -ne 10) { throw 'Relay cleanup wait was not bounded' }
     if ($scenario -eq 'killTimeout' -and ($summary -notmatch 'Collector exit unconfirmed' -or $relay.listening -or
         !(Test-Path -LiteralPath $cleanupHoldPath))) { throw 'Unconfirmed parent exit did not retain the hold on a vacant port' }
+    if ($scenario -in @('retained','probeFailure') -and $summary -notmatch 'Relay shutdown unconfirmed') {
+      throw "Missing relay shutdown warning in $scenario"
+    }
     if ($scenario -eq 'held' -and ($state.probes -ne 0 -or $summary -notmatch 'cleanup hold is active' -or
+        $summary -notmatch 'acknowledged by Companion' -or
+        $report.discovered -ne 0 -or $report.accepted -ne 0 -or $report.unchanged -ne 0 -or $report.failed -ne 0 -or
         !(Test-Path -LiteralPath $cleanupHoldPath))) { throw 'Held restart did not stop before port preflight' }
     if ($expected -eq 0 -and (Test-Path -LiteralPath $cleanupHoldPath)) { throw 'Confirmed exit did not clear the hold' }
+  }
+  function Assert-HeldRestartAndRecovery($cause) {
+    if (!(Test-Path -LiteralPath $cleanupHoldPath -PathType Leaf)) { throw "Missing cleanup hold after $cause" }
+    # The port becomes vacant without any proof of process exit. Neither a
+    # fresh invocation nor acknowledgment of the failure may release the hold.
+    $relay.listening=$false
+    LauncherCase held 1 0 0 $false
+    LauncherCase held 1 0 0 $false
+    # Simulate supervised verification of collector, helper and exporter state.
+    Remove-Item -LiteralPath $cleanupHoldPath
+    LauncherCase recovered 0 1 1 $false
   }
   $relay=@{listening=$false}
   $cleanupHoldPath=Join-Path $dir 'collector-cleanup.hold'
   LauncherCase busy 3 0 0 $false
   LauncherCase preflightFailure 1 0 0 $false
-  LauncherCase interrupted 1 1 1 $true
+  $relay.listening=$true
   LauncherCase occupied 1 0 0 $false
-  # Only external cleanup frees the surviving listener for a later invocation.
   $relay.listening=$false
-  LauncherCase recovered 0 1 1 $false
+  LauncherCase interrupted 1 1 1 $true
+  Assert-HeldRestartAndRecovery interrupted
   foreach ($ownerCase in @('unrelated','unknown')) {
     LauncherCase $ownerCase 1 1 0 $true
     if (!$relay.listening) { throw 'Foreign listener was disturbed' }
-    $relay.listening=$false
+    Assert-HeldRestartAndRecovery $ownerCase
   }
   LauncherCase killTimeout 1 1 1 $true
-  LauncherCase held 1 0 0 $false
-  # Simulate an operator independently verifying the prior process and relay exited.
-  Remove-Item -LiteralPath $cleanupHoldPath
-  LauncherCase recovered 0 1 1 $false
+  Assert-HeldRestartAndRecovery killTimeout
   LauncherCase retained 1 1 1 $false
-  $relay.listening=$false
+  Assert-HeldRestartAndRecovery retained
   LauncherCase probeFailure 1 1 1 $false
+  Assert-HeldRestartAndRecovery probeFailure
   LauncherCase missingExit 1 1 1 $false
   LauncherCase logFailure threw 1 1 $false
   LauncherCase draining 0 1 1 $false
